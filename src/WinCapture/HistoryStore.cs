@@ -5,7 +5,7 @@ namespace WinCapture;
 /// <summary>최근 캡처 목록. 캡처 이미지를 %LocalAppData%\WinCapture\history 에 보관합니다.</summary>
 internal static class HistoryStore
 {
-    public const int MaxItems = 100;
+    public const int MaxItems = 10;
     public static event Action Changed;
 
     public static string Folder =>
@@ -21,21 +21,21 @@ internal static class HistoryStore
         catch { return new List<string>(); }
     }
 
-    public static bool IsFull => List().Count >= MaxItems;
-
-    /// <summary>목록에 추가합니다. 목록이 가득 찼으면 false를 돌려줍니다 (오래된 이미지 자동 삭제는 하지 않음).</summary>
-    public static bool Add(Bitmap bmp)
+    /// <summary>목록에 추가합니다. 최근 MaxItems개만 남기고 오래된 이미지는 자동으로 지웁니다.</summary>
+    public static void Add(Bitmap bmp)
     {
         try
         {
-            if (IsFull) return false;
             Directory.CreateDirectory(Folder);
             string name = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png";
             bmp.Save(Path.Combine(Folder, name), ImageFormat.Png);
+            foreach (var old in List().Skip(MaxItems))
+            {
+                try { File.Delete(old); } catch { }
+            }
             Changed?.Invoke();
-            return true;
         }
-        catch { return false; }
+        catch { }
     }
 
     public static void Delete(IEnumerable<string> files)
@@ -58,7 +58,7 @@ internal static class HistoryStore
 /// <summary>캡처 결과 처리: 클립보드 복사, 자동 저장, 캡처목록 추가.</summary>
 internal static class CaptureOutput
 {
-    public static (bool listFull, string error) Deliver(Bitmap bmp, AppSettings s)
+    public static string Deliver(Bitmap bmp, AppSettings s)
     {
         string error = null;
         if (s.CopyToClipboard)
@@ -70,8 +70,8 @@ internal static class CaptureOutput
             try { SaveToFolder(bmp, s, s.SaveFolder); }
             catch (Exception ex) { error = "자동 저장에 실패했습니다.\n" + ex.Message; }
         }
-        bool added = HistoryStore.Add(bmp);
-        return (!added && HistoryStore.IsFull, error);
+        HistoryStore.Add(bmp);
+        return error;
     }
 
     public static bool CopyToClipboard(Image img)

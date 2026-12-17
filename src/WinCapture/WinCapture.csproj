@@ -14,7 +14,7 @@
     <ApplicationIcon>..\..\assets\WinCapture.ico</ApplicationIcon>
     <AssemblyName>WinCapture</AssemblyName>
     <RootNamespace>WinCapture</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Product>윈캡쳐</Product>
     <AssemblyTitle>윈캡쳐</AssemblyTitle>
     <Company>윈캡쳐</Company>

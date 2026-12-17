@@ -285,7 +285,7 @@ internal sealed class SettingsForm : DialogBase
         _chkConfirmClear = Check(p, "목록 비우기 시 알림창 띄우기", 6, 28);
         _chkNotifySaveAll = Check(p, "목록 이미지 모두 저장 완료 안내창 띄우기", 6, 52);
         _chkConfirmDelete = Check(p, "목록 이미지 삭제 시 알림창 띄우기", 6, 76);
-        Add(p, new Label { Text = $"캡처목록은 최대 {HistoryStore.MaxItems}개까지 보관됩니다.", AutoSize = true, ForeColor = Color.Gray }, 6, 110);
+        Add(p, new Label { Text = $"캡처목록은 최근 {HistoryStore.MaxItems}개까지 보관되고, 오래된 이미지는 자동으로 지워집니다.", AutoSize = true, ForeColor = Color.Gray }, 6, 110);
     }
 
     // ───────────── 값 불러오기 / 저장 ─────────────

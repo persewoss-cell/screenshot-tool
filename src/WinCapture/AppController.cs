@@ -316,10 +316,8 @@ internal sealed class AppController : ApplicationContext
     private void Deliver(Bitmap bmp)
     {
         if (bmp == null) return;
-        var (listFull, error) = CaptureOutput.Deliver(bmp, _settings);
+        var error = CaptureOutput.Deliver(bmp, _settings);
         if (error != null) Balloon(AppInfo.Name, error, ToolTipIcon.Warning);
-        else if (listFull)
-            Balloon("캡처목록이 가득 찼어요", $"캡처목록은 {HistoryStore.MaxItems}개까지 보관됩니다. 캡처목록에서 정리해 주세요.", ToolTipIcon.Warning);
     }
 
     /// <summary>크기지정 캡처 크기 고르기: 프리셋이 있으면 메뉴, 없으면 직접 입력.</summary>
