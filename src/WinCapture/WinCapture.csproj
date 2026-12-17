@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationVisualStyles>true</ApplicationVisualStyles>
+    <ApplicationDefaultFont>Malgun Gothic, 9pt</ApplicationDefaultFont>
+    <ApplicationIcon>..\..\assets\WinCapture.ico</ApplicationIcon>
+    <AssemblyName>WinCapture</AssemblyName>
+    <RootNamespace>WinCapture</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>윈캡쳐</Product>
+    <AssemblyTitle>윈캡쳐</AssemblyTitle>
+    <Company>윈캡쳐</Company>
+    <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
+    <NoWarn>$(NoWarn);CA1416;SYSLIB1054;WFO1000</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\assets\WinCapture.ico" LogicalName="WinCapture.ico" />
+  </ItemGroup>
+
+</Project>
