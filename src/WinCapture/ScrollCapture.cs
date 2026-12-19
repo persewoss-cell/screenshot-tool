@@ -76,6 +76,7 @@ internal static class ScrollCapture
         int total = 0;
         int noMove = 0;
         int maxHeight = MaxHeightCap;
+        int lastNotches = 1;
         int settleMs = 0;                  // 사진이 늦게 뜨는 화면이면 스크롤 뒤 이만큼 더 기다림
         Rectangle lastPieceSrc = Rectangle.Empty; // 마지막 조각을 last 화면의 어디서 잘랐는지
 
@@ -114,7 +115,10 @@ internal static class ScrollCapture
                 {
                     int middle = last.H - Math.Max(0, header) - footer;
                     notches = Math.Clamp((int)(middle * 0.6 / pxPerNotch), 1, 10);
+                    // 한꺼번에 많이 굴리면 더 빨리 움직이는(가속) 프로그램이 있어서 한 칸씩 늘려 감
+                    notches = Math.Min(notches, lastNotches + 1);
                 }
+                lastNotches = notches;
                 Wheel(-120 * notches);
 
                 var cur = Settle(WaitStable(area, last));
@@ -158,41 +162,39 @@ internal static class ScrollCapture
                 int dy = FindShift(last, cur, header, last.H - footer, skipY);
                 if (dy <= 0 && !Stop())
                 {
-                    // 카톡 프로필 사진처럼 늦게 뜨는 화면: 앞 화면을 찍을 때 아직 안 뜬 사진이 있어서 비교가 어긋남.
-                    // 한 번 되돌아가 사진이 다 뜬 앞 화면을 다시 찍고(결과 조각도 교체), 다시 내려가 비교.
-                    // 이후로는 스크롤마다 사진이 뜰 때까지 조금 더 기다림.
-                    Log.Info($"스크롤 캡처: step {step} 이어지는 위치를 못 찾아 되돌아가 다시 찍음");
+                    // 카톡 프로필 사진처럼 늦게 뜨는 화면이거나 너무 많이 움직임:
+                    // 한 칸씩 되돌아가며 앞 화면과 이어지는 곳을 찾음. 앞 화면 위치에 오면 (사진이 다 뜬) 그 화면으로
+                    // 다시 찍어 마지막 조각을 바꾸고 계속. 이후로는 스크롤마다 사진이 뜰 때까지 조금 더 기다림.
+                    Log.Info($"스크롤 캡처: step {step} 이어지는 위치를 못 찾아 한 칸씩 되돌아가며 찾음");
                     settleMs = 900;
-                    Wheel(120 * notches);
-                    var back = Settle(WaitStable(area, cur));
-                    if (back != null && SamePosition(last, back, header, back.H - footer))
+                    int dir = 120; // 위로
+                    bool refreshed = false;
+                    for (int k = 0; k < notches + 6 && !Stop(); k++)
                     {
-                        pieces[^1].Dispose();
-                        pieces[^1] = ScreenGrabber.Crop(back.Bmp, lastPieceSrc);
-                        if (ReferenceEquals(last, first)) { first.Dispose(); first = back; }
-                        else last.Dispose();
-                        last = back;
-                        Wheel(-120 * notches);
-                        var again = Settle(WaitStable(area, last));
-                        if (again != null)
+                        Wheel(dir);
+                        var x = Settle(WaitStable(area, cur));
+                        if (x == null) break;
+                        cur.Dispose();
+                        cur = x;
+                        if (SamePosition(last, cur, header, cur.H - footer))
                         {
-                            cur.Dispose();
-                            cur = again;
-                            dy = FindShift(last, cur, header, last.H - footer, skipY);
+                            pieces[^1].Dispose();
+                            pieces[^1] = ScreenGrabber.Crop(cur.Bmp, lastPieceSrc);
+                            if (ReferenceEquals(last, first)) { first.Dispose(); first = cur; }
+                            else last.Dispose();
+                            last = cur;
+                            refreshed = true;
+                            Log.Info("스크롤 캡처: 앞 화면을 다시 찍어 이어서 계속");
+                            break;
                         }
+                        dy = FindShift(last, cur, header, last.H - footer, skipY);
+                        if (dy > 0) break;
+                        if (FindShift(cur, last, header, last.H - footer, skipY) > 0) dir = -120; // 너무 올라감 → 아래로
                     }
-                    else
+                    if (refreshed)
                     {
-                        Log.Info("스크롤 캡처: 되돌아간 위치가 달라 비교만 다시 함");
-                        back?.Dispose();
-                        Wheel(-120 * notches);
-                        var again = Settle(WaitStable(area, last));
-                        if (again != null)
-                        {
-                            cur.Dispose();
-                            cur = again;
-                            dy = FindShift(last, cur, header, last.H - footer, skipY);
-                        }
+                        lastNotches = 1;
+                        continue;
                     }
                 }
                 if (dy <= 0)
