@@ -25,15 +25,14 @@ Windows용 가벼운 화면 캡처 프로그램입니다. 작업표시줄에는 
 ## 새 버전 배포 방법 (자동 업데이트)
 
 1. `RELEASE_NOTES.md`에 바뀐 내용을 적습니다 (업데이트 팝업에 그대로 표시됨).
-2. `v1.0.1` 같은 태그를 올립니다.
-   ```bash
-   git tag v1.0.1 && git push origin v1.0.1
-   ```
-3. GitHub Actions가 설치파일을 만들어 Release에 올리고, 사용자 PC의 윈캡쳐가 이를 감지해 업데이트 팝업을 띄웁니다.
+2. `version.txt`의 버전을 올립니다 (예: `1.0.2` → `1.0.3`). `src/WinCapture/WinCapture.csproj`의 `<Version>`도 같이 맞춰 둡니다.
+3. 커밋해서 푸시하면 GitHub Actions가 실제 Windows에서 UI 테스트를 돌리고,
+   **통과하면** 설치파일을 만들어 `v1.0.3` 릴리스로 올립니다.
+   사용자 PC의 윈캡쳐가 이를 감지해 업데이트 팝업을 띄웁니다.
 
 ## 개발
 
 - C# / WinForms / .NET 10 (`src/WinCapture`)
 - 설치파일: Inno Setup 6 (`installer/WinCapture.iss`)
 - 빌드: `.github/workflows/build.yml` (브랜치에 푸시하면 테스트용 설치파일이 Actions 아티팩트로 만들어짐)
-- 실제 Windows 동작 테스트: `.github/workflows/ui-test.yml` + `tests/ui-test.ps1` (단축키·캡처를 실제 입력으로 확인)
+- 실제 Windows 동작 테스트: `tests/ui-test.ps1` (빌드 워크플로에서 단축키·캡처를 실제 입력으로 확인, 통과해야 릴리스)
