@@ -326,11 +326,13 @@ if ($npw) {
     Check '실행창 스크롤 버튼 찾기' ($null -ne $sb0)
     if ($sb0) { $r = $sb0.Current.BoundingRectangle; [W]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) }
     Start-Sleep -Milliseconds 300
-    [W]::Move($cx, $cy + 40); Start-Sleep -Milliseconds 400
+    [W]::Move($cx, $cy + 40); Start-Sleep -Milliseconds 500
     Shot '07-scroll-hover'
+    Check '스크롤 버튼 → 빨간 테두리 대기' ((WaitVisible '윈캡쳐 스크롤 영역') -and (Visible '윈캡쳐 스크롤 안내'))
+    Check '스크롤 대기는 정지 화면 없이' (-not (Visible '윈캡쳐 캡처'))
     $fg = [W]::ForegroundTitle()
-    Check '캡처 화면이 원래 창의 포커스를 뺏지 않음' ($fg -like '*long*') "앞 창: $fg"
-    [W]::Click($cx, $cy + 40)
+    Check '스크롤 대기 중 원래 창의 포커스 유지' ($fg -like '*long*') "앞 창: $fg"
+    [W]::Keys($VK_ENTER)
     $ok = WaitFiles 7 60
     Check '스크롤 캡처 → 저장' $ok
     if ($ok) { $s = LastSize; Check '스크롤 캡처가 창보다 길게' ([int]$s.Split('x')[1] -gt $a[3] * 2) $s }
@@ -347,6 +349,8 @@ $lb = New-Object Windows.Forms.ListBox
 $lb.Dock = 'Fill'; $lb.IntegralHeight = $false; $lb.Font = New-Object Drawing.Font('Malgun Gothic', 11)
 1..300 | ForEach-Object { [void]$lb.Items.Add("사람 $_  홍길동$_") }
 $f.Controls.Add($lb)
+$lb.Add_MouseMove({ $i = $lb.IndexFromPoint($_.Location); if ($i -ge 0 -and $lb.SelectedIndex -ne $i) { $lb.SelectedIndex = $i } })   # 카톡처럼 마우스 올린 줄 강조
+$lb.Add_MouseLeave({ $lb.SelectedIndex = -1 })
 $f.Add_Deactivate({ $f.Close() })   # 카톡 팝업처럼 포커스를 잃으면 닫힘
 $tm = New-Object Windows.Forms.Timer; $tm.Interval = 15
 $tm.Add_Tick({   # 바깥을 마우스로 누르기만 해도 닫힘
@@ -365,10 +369,27 @@ if ($pr) {
     Start-Sleep -Milliseconds 300
     $before = (Files).Count
     [W]::Move($pr[0] + 150, $pr[1] + 250); Start-Sleep -Milliseconds 300
-    Hotkey 0x53   # 마우스를 올려 두고 Ctrl+Shift+S → 클릭 없이 바로 시작
+    # Esc 취소
+    Hotkey 0x53
+    WaitVisible '윈캡쳐 스크롤 안내' | Out-Null
+    Start-Sleep -Milliseconds 300
+    [W]::Keys($VK_ESC)
+    Check '스크롤 대기 Esc → 취소' ((WaitVisible '윈캡쳐 스크롤 안내' $false) -and -not (Visible '윈캡쳐 스크롤 영역'))
+    Check '스크롤 대기 Esc → 팝업 유지, 파일 안 생김' ((Visible 'popuptest') -and (Files).Count -eq $before)
+    WaitVisible '윈캡쳐 실행창' $false | Out-Null
+    # 마우스를 올려 두고 Ctrl+Shift+S → 대기 → Enter
+    Hotkey 0x53
+    $ok = WaitVisible '윈캡쳐 스크롤 영역'
+    Start-Sleep -Milliseconds 400
+    Shot '09-popup-wait'
+    Check '팝업 재현: 단축키 → 실행창 + 빨간 테두리 대기' ($ok -and (Visible '윈캡쳐 실행창'))
+    $br = [W]::Find('윈캡쳐 스크롤 영역')
+    if ($br) { Check '팝업 재현: 빨간 테두리가 팝업 목록 위치' ([math]::Abs($br[0] - $pr[0]) -le 20 -and $br[2] -le $pr[2] + 10) "테두리 $($br -join ',') / 팝업 $($pr -join ',')" }
+    Check '팝업 재현: 대기 중 팝업 유지' (Visible 'popuptest')
+    [W]::Keys($VK_ENTER)
     Start-Sleep -Milliseconds 1500
     Shot '09-popup-scrolling'
-    Check '팝업 재현: 단축키는 캡처 화면 없이 바로 시작' (-not (Visible '윈캡쳐 캡처'))
+    Check '팝업 재현: Enter 뒤 테두리·실행창 숨김' (-not (Visible '윈캡쳐 스크롤 영역') -and -not (Visible '윈캡쳐 실행창'))
     Check '팝업 재현: 스크롤 중에도 팝업 유지' (Visible 'popuptest')
     $ok = WaitFiles ($before + 1) 60
     Check '팝업 재현: 스크롤 캡처 저장' $ok
@@ -386,7 +407,7 @@ $html = Join-Path $out 'scrolltest.html'
 $rows = (1..250 | ForEach-Object { "<div class=r>줄 $_ &nbsp; 가나다라마바사 아자차카타파하 $_</div>" }) -join "`n"
 $side = (1..15 | ForEach-Object { "<p>메뉴 $_</p>" }) -join ''
 # Claude 앱처럼: 왼쪽 메뉴(회색 200px)·오른쪽 패널(베이지 150px)은 고정, 가운데만 스크롤
-"<html><head><meta charset=utf-8><title>scrolltest</title><style>html,body{margin:0;height:100%;overflow:hidden;font:16px 'Malgun Gothic'} .wrap{display:flex;height:100%} nav{width:200px;background:#dddddd;flex:none} aside{width:150px;background:#f0e6d2;flex:none} main{flex:1;overflow-y:auto;background:#fff} header{position:sticky;top:0;height:60px;background:#ff0000} footer{position:sticky;bottom:0;height:40px;background:#0000ff} .r{height:30px;border-bottom:1px solid #ccc;padding-left:20px}</style></head><body><div class=wrap><nav>$side</nav><main><header></header>$rows<footer></footer></main><aside>$side</aside></div></body></html>" | Set-Content -Encoding UTF8 $html
+"<html><head><meta charset=utf-8><title>scrolltest</title><style>html,body{margin:0;height:100%;overflow:hidden;font:16px 'Malgun Gothic'} .wrap{display:flex;height:100%} nav{width:200px;background:#dddddd;flex:none} aside{width:150px;background:#f0e6d2;flex:none} main{flex:1;overflow-y:auto;background:#fff} header{position:sticky;top:0;height:60px;background:#ff0000} footer{position:sticky;bottom:0;height:40px;background:#0000ff} .r{height:30px;border-bottom:1px solid #ccc;padding-left:20px} .r:hover{background:#e8e8e8}</style></head><body><div class=wrap><nav>$side</nav><main><header></header>$rows<footer></footer></main><aside>$side</aside></div></body></html>" | Set-Content -Encoding UTF8 $html
 $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
 if (-not (Test-Path $edge)) { $edge = "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe" }
 $ep = Start-Process $edge -PassThru -ArgumentList "--app=file:///$($html.Replace('\','/'))", '--window-size=760,560', '--window-position=120,80', '--no-first-run', '--no-default-browser-check', "--user-data-dir=$env:RUNNER_TEMP\edge"
@@ -399,6 +420,10 @@ if ($er) {
     $before = (Files).Count
     [W]::Move($ex, $ey); Start-Sleep -Milliseconds 300
     Hotkey 0x53
+    WaitVisible '윈캡쳐 스크롤 영역' | Out-Null
+    Start-Sleep -Milliseconds 400
+    Shot '10-web-wait'
+    [W]::Keys($VK_ENTER)
     Start-Sleep -Milliseconds 2500
     Shot '11-web-scrolling'
     $ok = WaitFiles ($before + 1) 90

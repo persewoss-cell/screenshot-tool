@@ -29,7 +29,9 @@ internal static class Program
             if (!Environment.GetCommandLineArgs().Contains("--test"))
                 MessageBox.Show("오류가 발생했습니다.\n\n" + e.Exception.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
         };
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error("치명적 오류", e.ExceptionObject as Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => { ScrollCursor.Restore(); Log.Error("치명적 오류", e.ExceptionObject as Exception); };
+        Application.ApplicationExit += (_, _) => ScrollCursor.Restore();
+        ScrollCursor.RestoreAlways(); // 지난번에 비정상 종료돼 커서가 바뀐 채라면 원래대로
         Log.Info($"시작 {AppInfo.Version} args=[{string.Join(" ", args)}]");
 
         Application.Run(new AppController(args));

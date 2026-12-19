@@ -18,6 +18,7 @@ internal sealed class AppController : ApplicationContext
     private readonly bool _testMode;
 
     private CaptureOverlay _overlay;
+    private ScrollPicker _picker;
     private Bitmap _frozen;
     private Rectangle _frozenVirtual;
     private bool _busy;
@@ -167,6 +168,7 @@ internal sealed class AppController : ApplicationContext
 
     private void CancelAll()
     {
+        ClosePicker();
         CloseOverlay();
         HideLauncher();
     }
@@ -177,6 +179,20 @@ internal sealed class AppController : ApplicationContext
     private void OnLauncherMode(CaptureMode mode)
     {
         if (_busy) return;
+        if (_picker != null)
+        {
+            if (mode == CaptureMode.Scroll) return;
+            ClosePicker();
+            StartCapture(mode);
+            return;
+        }
+        if (_overlay != null && mode == CaptureMode.Scroll)
+        {
+            // 스크롤은 정지 화면 없이 실제 화면에서 고름
+            CloseOverlay();
+            StartScrollPick(withLauncher: true);
+            return;
+        }
         if (_overlay != null)
         {
             if (mode == CaptureMode.FullScreen)
@@ -197,24 +213,21 @@ internal sealed class AppController : ApplicationContext
     {
         Log.Info($"캡처 요청: {mode}{(fromHotkey ? " (단축키)" : "")}");
         if (_busy || _settingsOpen) return;
-        if (_overlay != null)
+        if (_overlay != null || _picker != null)
         {
             OnLauncherMode(mode);
+            return;
+        }
+        if (mode == CaptureMode.Scroll)
+        {
+            // 스크롤: 화면을 덮지 않고 빨간 테두리 + 스크롤 커서로 대기 → Enter로 시작
+            // (카톡 사람목록처럼 클릭하면 닫히는 창 대응)
+            StartScrollPick(withLauncher: fromHotkey ? _settings.ShowLauncher : true);
             return;
         }
         bool wasVisible = _launcher.Visible;
         HideLauncher();
         if (wasVisible) await Task.Delay(80);
-
-        if (mode == CaptureMode.Scroll && fromHotkey)
-        {
-            // 스크롤 단축키: 클릭 없이 마우스가 올려진 곳을 바로 (카톡 팝업처럼 클릭하면 닫히는 창 대응)
-            var target = new WindowFinder().Hit(Cursor.Position, unit: true);
-            target.Intersect(ScreenGrabber.VirtualScreen);
-            if (target.Width < 20 || target.Height < 20) return;
-            await RunScroll(target);
-            return;
-        }
 
         if (mode == CaptureMode.FullScreen)
         {
@@ -312,6 +325,40 @@ internal sealed class AppController : ApplicationContext
         }
     }
 
+    private void StartScrollPick(bool withLauncher)
+    {
+        ClosePicker();
+        var picker = new ScrollPicker(_settings.GuideColorValue,
+            p => _launcher.Visible && _launcher.Bounds.Contains(p));
+        _picker = picker;
+        picker.Picked += async r =>
+        {
+            ClosePicker();
+            HideLauncher();
+            await Task.Delay(120);
+            await RunScroll(r);
+        };
+        picker.Cancelled += CancelAll;
+        if (withLauncher)
+        {
+            if (!_launcher.Visible) _launcher.PlaceAt(_settings.LauncherLeft, _settings.LauncherTop);
+            _launcher.SetActiveMode(CaptureMode.Scroll);
+            _launcher.Show();
+            NativeMethods.RaiseTopmost(_launcher.Handle);
+        }
+        picker.Show();
+    }
+
+    private void ClosePicker()
+    {
+        var p = _picker;
+        if (p == null) return;
+        _picker = null;
+        p.Cancelled -= CancelAll;
+        p.Cancel();
+        _launcher.BeginInvoke(() => p.Dispose());
+    }
+
     private async Task RunScroll(Rectangle screenRect)
     {
         _busy = true;
@@ -387,7 +434,7 @@ internal sealed class AppController : ApplicationContext
             "  드래그 : 영역 선택\n  방향키 : 1픽셀 이동\n  Esc / 오른쪽 클릭 : 취소\n\n" +
             "■ 크기지정\n  빨간 박스를 드래그해 옮기고, 모서리를 끌어 크기 조절\n  숫자 상자로도 조절, Enter·더블클릭·[캡처]로 캡처\n  박스 위치와 크기는 기억됩니다.\n\n" +
             "■ 전체화면 : 확장 모니터까지 모두 한 장으로 캡처\n\n" +
-            "■ 스크롤 캡처\n  단축키: 찍을 목록 위에 마우스를 올리고 누르면 클릭 없이 바로 시작\n  (카톡 사람목록처럼 클릭하면 닫히는 창도 됩니다)\n  실행창 버튼: 스크롤할 영역을 클릭하거나 드래그\n  Esc를 누르면 그때까지 찍은 만큼 저장합니다.\n\n" +
+            "■ 스크롤 캡처\n  단축키(Ctrl+Shift+S)나 실행창 '스크롤' 버튼 → 커서가 스크롤 모양으로 바뀜\n  찍을 목록에 마우스를 올리면 빨간 테두리 → Enter로 시작\n  (클릭하지 않으므로 카톡 사람목록처럼 클릭하면 닫히는 창도 됩니다)\n  Esc: 대기 중이면 취소, 찍는 중이면 그때까지 찍은 만큼 저장\n\n" +
             "■ 트레이 아이콘(시계 옆)을 클릭하면 실행창이 열립니다.",
             AppInfo.Name + " 도움말", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
@@ -449,6 +496,7 @@ internal sealed class AppController : ApplicationContext
         Log.Info("종료");
         try
         {
+            ClosePicker();
             CloseOverlay();
             SettingsStore.Save(_settings);
             _updateTimer.Stop();

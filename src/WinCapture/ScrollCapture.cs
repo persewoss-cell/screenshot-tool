@@ -55,6 +55,11 @@ internal static class ScrollCapture
         var center = new Point(area.X + area.Width / 2, area.Y + area.Height / 2);
         SetCursorPos(center.X, center.Y);
         Thread.Sleep(150);
+        // 카톡 목록처럼 마우스가 올라간 줄이 회색으로 바뀌는 화면이 있어서, 휠을 굴릴 때만 커서를 올리고
+        // 찍을 때는 영역 밖으로 비켜 둠
+        Point? park = ParkPoint(area);
+        int skipY = park == null ? center.Y - area.Y : -1;
+        if (park is Point pk0) { SetCursorPos(pk0.X, pk0.Y); Thread.Sleep(250); }
         {
             var under = WindowFromPoint(new POINT { X = center.X, Y = center.Y });
             var sb = new System.Text.StringBuilder(256);
@@ -84,7 +89,9 @@ internal static class ScrollCapture
                     notches = Math.Clamp((int)(middle * 0.6 / pxPerNotch), 1, 10);
                 }
                 SetCursorPos(center.X, center.Y);
+                Thread.Sleep(15);
                 SendWheel(-120 * notches);
+                if (park is Point pk) { Thread.Sleep(40); SetCursorPos(pk.X, pk.Y); }
 
                 var cur = WaitStable(area, last);
                 if (cur == null) break; // Esc
@@ -121,7 +128,7 @@ internal static class ScrollCapture
                     Log.Info($"스크롤 캡처: 영역 {area}, 머리글 {header}px, 바닥글 {footer}px");
                 }
 
-                int dy = FindShift(last, cur, header, last.H - footer);
+                int dy = FindShift(last, cur, header, last.H - footer, skipY);
                 if (dy <= 0)
                 {
                     Log.Info($"스크롤 캡처: 이어지는 위치를 찾지 못해 멈춤 (step {step})");
@@ -336,8 +343,20 @@ internal static class ScrollCapture
     /// <summary>
     /// [top, bottom) 영역에서 내용이 위로 몇 픽셀 올라갔는지 찾습니다. 못 찾으면 0.
     /// </summary>
-    private static int FindShift(Frame prev, Frame cur, int top, int bottom)
+    /// <summary>캡처 영역 바로 바깥의 화면 안쪽 점 (없으면 null).</summary>
+    private static Point? ParkPoint(Rectangle area)
     {
+        var vs = ScreenGrabber.VirtualScreen;
+        int cx = area.X + area.Width / 2, cy = area.Y + area.Height / 2;
+        foreach (var p in new[] { new Point(area.Right + 30, cy), new Point(area.Left - 30, cy),
+                                  new Point(cx, area.Bottom + 30), new Point(cx, area.Top - 30) })
+            if (vs.Contains(p) && Screen.AllScreens.Any(sc => sc.Bounds.Contains(p))) return p;
+        return null;
+    }
+
+    private static int FindShift(Frame prev, Frame cur, int top, int bottom, int skipY = -1)
+    {
+        const int SkipBand = 90; // 커서를 못 비켰을 때: 커서 줄 근처(마우스 올림 강조)는 비교하지 않음
         int region = bottom - top;
         if (region < 16) return 0;
         int bestDy = 0, bestMatches = 0;
@@ -348,6 +367,7 @@ internal static class ScrollCapture
             for (int y = top; y < bottom - dy; y++)
             {
                 if (cur.Uniform[y] && prev.Uniform[y + dy]) continue;
+                if (skipY >= 0 && (Math.Abs(y - skipY) < SkipBand || Math.Abs(y + dy - skipY) < SkipBand)) continue;
                 compared++;
                 if (RowEq(prev, y + dy, cur, y)) matches++;
             }
