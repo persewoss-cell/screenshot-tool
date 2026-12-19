@@ -55,7 +55,7 @@ internal sealed class AppController : ApplicationContext
             Visible = true,
             ContextMenuStrip = BuildTrayMenu(),
         };
-        _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowLauncher(); };
+        _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowLauncherOnly(); };
 
         _hotkeys = new HotkeyManager();
         _hotkeys.HotkeyPressed += m => StartCapture(m, fromHotkey: true);
@@ -87,10 +87,8 @@ internal sealed class AppController : ApplicationContext
     private ContextMenuStrip BuildTrayMenu()
     {
         var m = new ContextMenuStrip();
-        var open = m.Items.Add("실행창 열기", null, (_, _) => ShowLauncher());
+        var open = m.Items.Add("실행창 열기", null, (_, _) => ShowLauncherOnly());
         open.Font = new Font(open.Font, FontStyle.Bold);
-        m.Items.Add("직접지정 캡처", null, async (_, _) => { await Task.Delay(200); StartCapture(CaptureMode.Region); });
-        m.Items.Add("전체화면 캡처", null, async (_, _) => { await Task.Delay(300); StartCapture(CaptureMode.FullScreen); });
         m.Items.Add("저장 폴더 열기", null, (_, _) => OpenSaveFolder());
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("환경설정", null, (_, _) => OpenSettings());
@@ -131,7 +129,7 @@ internal sealed class AppController : ApplicationContext
 
     // ───────────────────────── 실행창 ─────────────────────────
 
-    /// <summary>트레이 아이콘 클릭 / 프로그램 다시 실행: 실행창 열기.</summary>
+    /// <summary>프로그램 다시 실행(바로가기 등): 실행창 열기.</summary>
     private async void ShowLauncher()
     {
         if (_busy) return;
@@ -152,6 +150,16 @@ internal sealed class AppController : ApplicationContext
             _launcher.SetActiveMode(null);
             _launcher.Show();
         }
+    }
+
+    /// <summary>트레이 아이콘 왼쪽 클릭 / '실행창 열기': 캡처 화면 없이 실행창만.</summary>
+    private void ShowLauncherOnly()
+    {
+        if (_busy) return;
+        if (!_launcher.Visible) _launcher.PlaceAt(_settings.LauncherLeft, _settings.LauncherTop);
+        if (_overlay == null && _picker == null) _launcher.SetActiveMode(null);
+        _launcher.Show();
+        NativeMethods.RaiseTopmost(_launcher.Handle);
     }
 
     private void HideLauncher()
@@ -435,7 +443,7 @@ internal sealed class AppController : ApplicationContext
             "■ 크기지정\n  빨간 박스를 드래그해 옮기고, 모서리를 끌어 크기 조절\n  숫자 상자로도 조절, Enter·더블클릭·[캡처]로 캡처\n  박스 위치와 크기는 기억됩니다.\n\n" +
             "■ 전체화면 : 확장 모니터까지 모두 한 장으로 캡처\n\n" +
             "■ 스크롤 캡처\n  단축키(Ctrl+Shift+S)나 실행창 '스크롤' 버튼 → 커서가 스크롤 모양으로 바뀜\n  찍을 목록에 마우스를 올리면 빨간 테두리 → Enter로 시작\n  (클릭하지 않으므로 카톡 사람목록처럼 클릭하면 닫히는 창도 됩니다)\n  Esc: 대기 중이면 취소, 찍는 중이면 그때까지 찍은 만큼 저장\n\n" +
-            "■ 트레이 아이콘(시계 옆)을 클릭하면 실행창이 열립니다.",
+            "■ 트레이 아이콘(시계 옆)을 왼쪽 클릭하면 실행창이 열리고, 오른쪽 클릭하면 메뉴가 나옵니다.",
             AppInfo.Name + " 도움말", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 

@@ -126,7 +126,7 @@ internal sealed class SettingsForm : DialogBase
     private void BuildGeneral(Panel p)
     {
         Header(p, "기본 설정", 4);
-        _chkOverlay = Check(p, "실행창을 열 때 화면 오버레이 표시", 6, 28);
+        _chkOverlay = Check(p, "바로가기로 실행할 때 바로 캡처 화면 표시", 6, 28);
         _chkShowLauncher = Check(p, "단축키로 캡처할 때 실행창 같이 보기", 6, 52);
         _chkStartup = Check(p, "Windows 시작 시 자동 실행", 6, 76);
         _chkTray = Check(p, "종료버튼 클릭 시 트레이로 최소화", 6, 100);
