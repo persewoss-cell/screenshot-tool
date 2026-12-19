@@ -117,16 +117,38 @@ function Check([string]$name, [bool]$ok, [string]$detail = '') {
     $script:results.Add($line)
     if (-not $ok) { $script:failed++ }
 }
-function Shot([string]$name) { [W]::Shot((Join-Path $out "$name.png")) }
+function Shot([string]$name) {
+    $png = Join-Path $out "$name.png"
+    [W]::Shot($png)
+    # 결과 파일을 내려받을 수 없는 환경을 위해 작은 JPG를 로그에도 남김
+    $img = [System.Drawing.Image]::FromFile($png)
+    try {
+        $w = [int]($img.Width * 0.6); $h = [int]($img.Height * 0.6)
+        $small = New-Object System.Drawing.Bitmap $w, $h
+        $g = [System.Drawing.Graphics]::FromImage($small); $g.DrawImage($img, 0, 0, $w, $h); $g.Dispose()
+        $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+        $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+        $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 60L
+        $ms = New-Object System.IO.MemoryStream
+        $small.Save($ms, $codec, $ep); $small.Dispose()
+        Write-Host "SHOT-BEGIN $name $([Convert]::ToBase64String($ms.ToArray())) SHOT-END"
+    } finally { $img.Dispose() }
+}
 function Files { @(Get-ChildItem $cap -File | Sort-Object LastWriteTime) }
 function WaitFiles([int]$n, [int]$sec = 8) {
     $t = 0; while ((Files).Count -lt $n -and $t -lt $sec * 10) { Start-Sleep -Milliseconds 100; $t++ }
     return (Files).Count -ge $n
 }
 function LastSize {
-    $f = (Files)[-1]
-    $img = [System.Drawing.Image]::FromFile($f.FullName)
-    try { return "$($img.Width)x$($img.Height)" } finally { $img.Dispose() }
+    # 저장이 끝날 때까지 기다렸다가 읽음
+    for ($i = 0; $i -lt 50; $i++) {
+        try {
+            $f = (Files)[-1]
+            $img = [System.Drawing.Image]::FromFile($f.FullName)
+            try { return "$($img.Width)x$($img.Height)" } finally { $img.Dispose() }
+        } catch { Start-Sleep -Milliseconds 200 }
+    }
+    return 'unreadable'
 }
 function Visible([string]$title) { return $null -ne [W]::Find($title) }
 function WaitVisible([string]$title, [bool]$want = $true, [int]$sec = 5) {
@@ -151,12 +173,15 @@ New-Item -ItemType Directory -Force (Split-Path $settingsFile) | Out-Null
 } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 $settingsFile
 
 # ── 1. 부팅 직후 재현: 다른 프로그램이 Ctrl+Shift+C 를 먼저 잡고 있다가 35초 뒤 놓음 ──
-$blocker = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', @'
-Add-Type -Name H -Namespace B -MemberDefinition '[DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint m, uint vk);'
-[B.H]::RegisterHotKey([IntPtr]::Zero, 1, 6, 0x43) | Out-Null
+$marker = Join-Path $out 'blocker.txt'
+$blocker = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', @"
+Add-Type -Name H -Namespace B -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool RegisterHotKey(IntPtr h, int id, uint m, uint vk);'
+`$ok = [B.H]::RegisterHotKey([IntPtr]::Zero, 1, 6, 0x43)
+Set-Content '$marker' "`$ok"
 Start-Sleep -Seconds 35
-'@
-Start-Sleep -Seconds 3
+"@
+$t = 0; while (-not (Test-Path $marker) -and $t -lt 300) { Start-Sleep -Milliseconds 100; $t++ }
+Write-Host "방해 프로그램 Ctrl+Shift+C 선점: $(Get-Content $marker -ErrorAction SilentlyContinue)"
 $started = Get-Date
 $app = Start-Process $Exe -ArgumentList '--tray', '--no-update', '--test' -PassThru
 Start-Sleep -Seconds 6
