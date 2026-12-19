@@ -392,6 +392,8 @@ if ($er) {
     [W]::Move($ex, $ey); Start-Sleep -Milliseconds 400
     Shot '10-web-hover'
     [W]::Click($ex, $ey)
+    Start-Sleep -Milliseconds 2500
+    Shot '11-web-scrolling'
     $ok = WaitFiles ($before + 1) 90
     Check '웹페이지: 스크롤 캡처 저장' $ok
     if ($ok) {
@@ -444,6 +446,8 @@ Check '오류 기록 없음' ($errs.Count -eq 0) ($errs -join ' / ')
 Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $blocker.Id -Force -ErrorAction SilentlyContinue
 
+Write-Host "===== 윈캡쳐 log.txt ====="
+Get-Content $logFile -Encoding UTF8 | ForEach-Object { Write-Host "APPLOG $_" }
 Copy-Item $logFile $out -ErrorAction SilentlyContinue
 Copy-Item $settingsFile $out -ErrorAction SilentlyContinue
 Copy-Item "$cap\*" $out -ErrorAction SilentlyContinue

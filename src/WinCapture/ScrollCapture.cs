@@ -50,6 +50,12 @@ internal static class ScrollCapture
         var center = new Point(area.X + area.Width / 2, area.Y + area.Height / 2);
         SetCursorPos(center.X, center.Y);
         Thread.Sleep(150);
+        {
+            var under = WindowFromPoint(new POINT { X = center.X, Y = center.Y });
+            var sb = new System.Text.StringBuilder(256);
+            GetClassName(under, sb, 256);
+            Log.Info($"스크롤 캡처 시작: 영역 {area}, 커서 아래 창 {sb}");
+        }
 
         var pieces = new List<Bitmap>();   // 결과 이미지 조각 (위에서부터)
         var first = Grab(area);
@@ -80,6 +86,7 @@ internal static class ScrollCapture
 
                 if (SameFrame(last, cur))
                 {
+                    Log.Info($"스크롤 캡처: step {step} 휠 {notches}칸 → 화면 변화 없음");
                     cur.Dispose();
                     if (++noMove >= 2) break; // 끝까지 내려감
                     continue;
@@ -103,6 +110,7 @@ internal static class ScrollCapture
                     break;
                 }
                 if (pxPerNotch == 0) pxPerNotch = Math.Max(1, dy / notches);
+                Log.Info($"스크롤 캡처: step {step} 휠 {notches}칸 → {dy}px 이동");
 
                 int take = Math.Min(dy, MaxHeight - total);
                 int bottom = cur.H - footer;

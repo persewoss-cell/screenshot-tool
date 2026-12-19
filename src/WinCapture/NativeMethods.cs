@@ -109,7 +109,10 @@ internal static class NativeMethods
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder sb, int n);
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr value);
 
@@ -153,6 +156,13 @@ internal static class NativeMethods
         {
             if (attached) AttachThreadInput(me, fgThread, false);
         }
+    }
+
+    /// <summary>포커스는 그대로 두고 화면 순서만 맨 위(항상 위 창들 중에서도 맨 위)로 올립니다.</summary>
+    public static void RaiseTopmost(IntPtr hwnd, IntPtr after = default)
+    {
+        const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
+        SetWindowPos(hwnd, after == IntPtr.Zero ? new IntPtr(-1) : after, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
     /// <summary>창이 클릭돼도 포커스를 가져가지 않게(또는 다시 가져갈 수 있게) 합니다.</summary>

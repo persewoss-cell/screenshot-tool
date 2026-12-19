@@ -137,6 +137,7 @@ internal sealed class AppController : ApplicationContext
         if (_overlay != null)
         {
             _launcher.Show();
+            NativeMethods.RaiseTopmost(_launcher.Handle);
             return;
         }
         if (_settings.OverlayOnLaunch)
@@ -240,6 +241,13 @@ internal sealed class AppController : ApplicationContext
         {
             _launcher.SetActiveMode(mode);
             _launcher.Show();
+            // 포커스는 그대로, 화면 순서만: 실행창 맨 위 → 그 바로 아래 캡처 화면 (항상 위 팝업보다도 위)
+            NativeMethods.RaiseTopmost(_launcher.Handle);
+            NativeMethods.RaiseTopmost(overlay.Handle, _launcher.Handle);
+        }
+        else
+        {
+            NativeMethods.RaiseTopmost(overlay.Handle);
         }
         // 크기지정만 키보드 입력을 받도록 앞으로 가져옴 (나머지는 원래 창의 포커스를 유지)
         if (mode == CaptureMode.FixedSize) NativeMethods.ForceForeground(overlay.Handle);
