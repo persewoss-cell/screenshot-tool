@@ -9,8 +9,9 @@ namespace WinCapture;
 /// </summary>
 internal static class ScrollCapture
 {
-    private const int MaxSteps = 200;
-    private const int MaxHeight = 30000;
+    private const int MaxSteps = 2000;
+    private const long MaxPixels = 80_000_000; // 결과 이미지 최대 크기 (가로 400px면 높이 10만 px까지)
+    private const int MaxHeightCap = 100000;
     private const int IgnoreRightPx = 24; // 스크롤바 영역은 비교에서 제외
     private const int Buckets = 64;       // 한 줄을 64칸으로 나눠 밝기 평균으로 비교
     private const int Tolerance = 6;      // 칸별 밝기 차이 허용치 (글자 번짐 등)
@@ -74,10 +75,11 @@ internal static class ScrollCapture
         int pxPerNotch = 0;
         int total = 0;
         int noMove = 0;
+        int maxHeight = MaxHeightCap;
 
         try
         {
-            for (int step = 0; step < MaxSteps && total < MaxHeight; step++)
+            for (int step = 0; step < MaxSteps && total < maxHeight; step++)
             {
                 if (Stop()) break;
 
@@ -100,7 +102,8 @@ internal static class ScrollCapture
                 {
                     Log.Info($"스크롤 캡처: step {step} 휠 {notches}칸 → 화면 변화 없음");
                     cur.Dispose();
-                    if (++noMove >= 2) break; // 끝까지 내려감
+                    if (++noMove >= 3) break; // 끝까지 내려감
+                    Thread.Sleep(400 * noMove); // 목록을 더 불러오는 중일 수 있어 잠깐 기다림
                     continue;
                 }
                 noMove = 0;
@@ -121,6 +124,7 @@ internal static class ScrollCapture
                         area = new Rectangle(area.X + band.X, area.Y, band.Width, area.Height);
                         Log.Info($"스크롤 캡처: 움직이는 세로 영역만 사용 x={band.X}, 너비 {band.Width}");
                     }
+                    maxHeight = (int)Math.Min(MaxHeightCap, MaxPixels / Math.Max(1, first.Bmp.Width));
                     (header, footer) = FindStatic(last, cur);
                     // 첫 화면은 바닥글 위까지 넣음 (바닥글은 마지막에 한 번만)
                     pieces.Add(ScreenGrabber.Crop(first.Bmp, new Rectangle(0, 0, first.Bmp.Width, first.H - footer)));
@@ -129,6 +133,17 @@ internal static class ScrollCapture
                 }
 
                 int dy = FindShift(last, cur, header, last.H - footer, skipY);
+                if (dy <= 0)
+                {
+                    // 사진(프로필 등)이 늦게 뜨는 화면: 잠깐 기다렸다 다시 찍고, 줄이 조금 달라도 맞춰 봄
+                    Log.Info($"스크롤 캡처: step {step} 이어지는 위치를 못 찾아 다시 확인");
+                    Thread.Sleep(700);
+                    var again = Grab(area);
+                    cur.Dispose();
+                    cur = again;
+                    dy = FindShift(last, cur, header, last.H - footer, skipY);
+                    if (dy <= 0) dy = FindShift(last, cur, header, last.H - footer, skipY, maxBad: 16, minScore: 0.7);
+                }
                 if (dy <= 0)
                 {
                     Log.Info($"스크롤 캡처: 이어지는 위치를 찾지 못해 멈춤 (step {step})");
@@ -140,7 +155,7 @@ internal static class ScrollCapture
                 pxPerNotch = Math.Max(pxPerNotch, Math.Max(1, dy / notches));
                 Log.Info($"스크롤 캡처: step {step} 휠 {notches}칸 → {dy}px 이동");
 
-                int take = Math.Min(dy, MaxHeight - total);
+                int take = Math.Min(dy, maxHeight - total);
                 int bottom = cur.H - footer;
                 pieces.Add(ScreenGrabber.Crop(cur.Bmp, new Rectangle(0, bottom - dy, cur.Bmp.Width, take)));
                 total += take;
@@ -150,6 +165,7 @@ internal static class ScrollCapture
                 status.SetText($"스크롤 캡처 중... {total}px  (Esc: 멈추기)");
             }
 
+            if (total >= maxHeight) Log.Info($"스크롤 캡처: 최대 길이 {maxHeight}px 에 도달해 멈춤");
             if (header < 0)
             {
                 // 한 번도 스크롤되지 않음: 보이는 화면만
@@ -313,12 +329,12 @@ internal static class ScrollCapture
         }
     }
 
-    private static bool RowEq(Frame a, int ya, Frame b, int yb)
+    private static bool RowEq(Frame a, int ya, Frame b, int yb, int maxBad = 0)
     {
         if (a.Hash[ya] == b.Hash[yb]) return true;
-        int oa = ya * Buckets, ob = yb * Buckets;
+        int oa = ya * Buckets, ob = yb * Buckets, bad = 0;
         for (int i = 0; i < Buckets; i++)
-            if (Math.Abs(a.Sig[oa + i] - b.Sig[ob + i]) > Tolerance) return false;
+            if (Math.Abs(a.Sig[oa + i] - b.Sig[ob + i]) > Tolerance && ++bad > maxBad) return false;
         return true;
     }
 
@@ -356,7 +372,7 @@ internal static class ScrollCapture
         return null;
     }
 
-    private static int FindShift(Frame prev, Frame cur, int top, int bottom, int skipY = -1)
+    private static int FindShift(Frame prev, Frame cur, int top, int bottom, int skipY = -1, int maxBad = 0, double minScore = 0.8)
     {
         const int SkipBand = 90; // 커서를 못 비켰을 때: 커서 줄 근처(마우스 올림 강조)는 비교하지 않음
         int region = bottom - top;
@@ -371,7 +387,7 @@ internal static class ScrollCapture
                 if (cur.Uniform[y] && prev.Uniform[y + dy]) continue;
                 if (skipY >= 0 && (Math.Abs(y - skipY) < SkipBand || Math.Abs(y + dy - skipY) < SkipBand)) continue;
                 compared++;
-                if (RowEq(prev, y + dy, cur, y)) matches++;
+                if (RowEq(prev, y + dy, cur, y, maxBad)) matches++;
             }
             if (compared < 6) continue;
             double score = (double)matches / compared;
@@ -382,7 +398,7 @@ internal static class ScrollCapture
                 bestMatches = matches;
             }
         }
-        return bestScore >= 0.8 && bestMatches >= 5 ? bestDy : 0;
+        return bestScore >= minScore && bestMatches >= 5 ? bestDy : 0;
     }
 
     /// <summary>캡처 영역 밖에 띄우는 작은 안내창.</summary>

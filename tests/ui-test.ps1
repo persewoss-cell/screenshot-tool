@@ -450,6 +450,42 @@ if ($er) {
 Stop-Process -Id $ep.Id -Force -ErrorAction SilentlyContinue
 Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
+# ── 7-4. 카톡 친구목록 재현: 600명(약 4만 px) + 프로필 사진이 늦게 뜸 ──
+$lazy = Join-Path $out 'lazytest.html'
+$lrows = (1..600 | ForEach-Object { "<div class=r><i></i>친구 $_ 번 &nbsp; 상태메시지 $($_ * 7)</div>" }) -join "`n"
+"<html><head><meta charset=utf-8><title>lazytest</title><style>body{margin:0;font:15px 'Malgun Gothic';background:#fff} .r{height:70px;display:flex;align-items:center;gap:16px;padding-left:20px} .r:hover{background:#f2f2f2} i{width:50px;height:50px;border-radius:16px;background:#ddd;flex:none} i.on{background:hsl(var(--h),60%,55%)}</style></head><body>$lrows<script>
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){const t=e.target;io.unobserve(t);setTimeout(()=>{t.style.setProperty('--h',(t.dataset.n*37)%360);t.className='on'},500)}}));
+document.querySelectorAll('i').forEach((x,n)=>{x.dataset.n=n;io.observe(x)});
+</script></body></html>" | Set-Content -Encoding UTF8 $lazy
+$ep = Start-Process $edge -PassThru -ArgumentList "--app=file:///$($lazy.Replace('\','/'))", '--window-size=520,600', '--window-position=200,60', '--no-first-run', '--no-default-browser-check', "--user-data-dir=$env:RUNNER_TEMP\edge2"
+$t = 0; while (-not (Visible 'lazytest') -and $t -lt 200) { Start-Sleep -Milliseconds 100; $t++ }
+Start-Sleep -Seconds 3
+$zr = [W]::Find('lazytest')
+if ($zr) {
+    $zx = $zr[0] + [int]($zr[2] / 2); $zy = $zr[1] + [int]($zr[3] / 2)
+    [W]::Click($zx, $zy); Start-Sleep -Milliseconds 300
+    $before = (Files).Count
+    [W]::Move($zx, $zy); Start-Sleep -Milliseconds 300
+    Hotkey 0x53
+    WaitVisible '윈캡쳐 스크롤 영역' | Out-Null
+    Start-Sleep -Milliseconds 400
+    [W]::Keys($VK_ENTER)
+    $ok = WaitFiles ($before + 1) 400
+    Check '친구목록: 스크롤 캡처 저장' $ok
+    if ($ok) {
+        $s = LastSize; $h = [int]$s.Split('x')[1]
+        Check '친구목록: 600명 끝까지 (약 42000px, 예전 한도 30000 넘음)' ([math]::Abs($h - 42000) -le 80) $s
+        $f = (Files)[-1]
+        $bmp = New-Object System.Drawing.Bitmap $f.FullName
+        $gray = 0
+        for ($y = 35; $y -lt $bmp.Height; $y += 70) { $c = $bmp.GetPixel(45, $y); if ($c.R -eq $c.G -and $c.G -eq $c.B -and $c.R -lt 240) { $gray++ } }
+        $bmp.Dispose()
+        Write-Host "친구목록 결과: $s, 사진 안 뜬 칸 $gray"
+    }
+} else { Check 'lazytest 창 찾기' $false }
+Stop-Process -Id $ep.Id -Force -ErrorAction SilentlyContinue
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
 # ── 8. 겹쳤던 Ctrl+Shift+C 가 풀린 뒤 다시 등록되는지 (30초 재시도) ──
 $wait = 75 - ((Get-Date) - $started).TotalSeconds
 if ($wait -gt 0) { Start-Sleep -Seconds ([int]$wait) }
