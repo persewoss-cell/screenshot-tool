@@ -101,6 +101,9 @@ public class AppSettings
     public int LauncherLeft { get; set; } = int.MinValue;
     public int LauncherTop { get; set; } = int.MinValue;
 
+    // 1.0.4: 스크롤 캡처 단축키(Ctrl+Shift+S)를 한 번 켜 줌
+    public bool ScrollHotkeyMigrated { get; set; }
+
     public static string DefaultSaveFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "캡쳐");
 
@@ -109,7 +112,7 @@ public class AppSettings
         new HotkeyItem { Mode = CaptureMode.Region, Enabled = true, Key = Keys.C },
         new HotkeyItem { Mode = CaptureMode.Window, Key = Keys.W },
         new HotkeyItem { Mode = CaptureMode.FullScreen, Key = Keys.A },
-        new HotkeyItem { Mode = CaptureMode.Scroll, Key = Keys.S },
+        new HotkeyItem { Mode = CaptureMode.Scroll, Enabled = true, Key = Keys.S },
         new HotkeyItem { Mode = CaptureMode.FixedSize, Key = Keys.F },
     };
 
@@ -148,6 +151,16 @@ public class AppSettings
         if (PrintScreenMode == CaptureMode.Unit) PrintScreenMode = CaptureMode.Region;
         foreach (var def in DefaultHotkeys())
             if (!Hotkeys.Any(h => h.Mode == def.Mode)) Hotkeys.Add(def);
+        if (!ScrollHotkeyMigrated)
+        {
+            ScrollHotkeyMigrated = true;
+            var sc = Hotkeys.First(h => h.Mode == CaptureMode.Scroll);
+            var want = new HotkeyItem { Mode = CaptureMode.Scroll, Enabled = true, Key = Keys.S };
+            if (!sc.Enabled && !Hotkeys.Any(h => h.Enabled && h.Mode != CaptureMode.Scroll && h.ToString() == want.ToString()))
+            {
+                sc.Enabled = true; sc.Ctrl = true; sc.Shift = true; sc.Alt = false; sc.Win = false; sc.Key = Keys.S;
+            }
+        }
         Hotkeys = Hotkeys.GroupBy(h => h.Mode).Select(g => g.First()).OrderBy(h => h.Mode).ToList();
         FixedW = Math.Clamp(FixedW, 10, 20000);
         FixedH = Math.Clamp(FixedH, 10, 20000);

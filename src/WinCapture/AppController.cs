@@ -57,7 +57,7 @@ internal sealed class AppController : ApplicationContext
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowLauncher(); };
 
         _hotkeys = new HotkeyManager();
-        _hotkeys.HotkeyPressed += StartCapture;
+        _hotkeys.HotkeyPressed += m => StartCapture(m, fromHotkey: true);
         var failed = _hotkeys.Apply(_settings);
         if (failed.Count > 0)
             Balloon("단축키 등록 실패", "다른 프로그램에서 사용 중인 단축키가 있습니다(30초마다 다시 시도):\n" + string.Join(", ", failed), ToolTipIcon.Warning);
@@ -193,9 +193,9 @@ internal sealed class AppController : ApplicationContext
     }
 
     /// <summary>단축키 / 메뉴 / 실행창 버튼에서 캡처 시작.</summary>
-    private async void StartCapture(CaptureMode mode)
+    private async void StartCapture(CaptureMode mode, bool fromHotkey = false)
     {
-        Log.Info($"캡처 요청: {mode}");
+        Log.Info($"캡처 요청: {mode}{(fromHotkey ? " (단축키)" : "")}");
         if (_busy || _settingsOpen) return;
         if (_overlay != null)
         {
@@ -205,6 +205,16 @@ internal sealed class AppController : ApplicationContext
         bool wasVisible = _launcher.Visible;
         HideLauncher();
         if (wasVisible) await Task.Delay(80);
+
+        if (mode == CaptureMode.Scroll && fromHotkey)
+        {
+            // 스크롤 단축키: 클릭 없이 마우스가 올려진 곳을 바로 (카톡 팝업처럼 클릭하면 닫히는 창 대응)
+            var target = new WindowFinder().Hit(Cursor.Position, unit: true);
+            target.Intersect(ScreenGrabber.VirtualScreen);
+            if (target.Width < 20 || target.Height < 20) return;
+            await RunScroll(target);
+            return;
+        }
 
         if (mode == CaptureMode.FullScreen)
         {
@@ -281,22 +291,8 @@ internal sealed class AppController : ApplicationContext
         {
             var screenRect = new Rectangle(r.X + _frozenVirtual.X, r.Y + _frozenVirtual.Y, r.Width, r.Height);
             CancelAll();
-            _busy = true;
-            try
-            {
-                await Task.Delay(100);
-                using var bmp = await ScrollCapture.RunAsync(screenRect);
-                Deliver(bmp);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("스크롤 캡처 실패", ex);
-                Balloon("스크롤 캡처 실패", ex.Message, ToolTipIcon.Error);
-            }
-            finally
-            {
-                _busy = false;
-            }
+            await Task.Delay(100);
+            await RunScroll(screenRect);
             return;
         }
 
@@ -313,6 +309,25 @@ internal sealed class AppController : ApplicationContext
         if (bmp2 != null)
         {
             using (bmp2) Deliver(bmp2);
+        }
+    }
+
+    private async Task RunScroll(Rectangle screenRect)
+    {
+        _busy = true;
+        try
+        {
+            using var bmp = await ScrollCapture.RunAsync(screenRect);
+            Deliver(bmp);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("스크롤 캡처 실패", ex);
+            Balloon("스크롤 캡처 실패", ex.Message, ToolTipIcon.Error);
+        }
+        finally
+        {
+            _busy = false;
         }
     }
 
@@ -372,7 +387,7 @@ internal sealed class AppController : ApplicationContext
             "  드래그 : 영역 선택\n  방향키 : 1픽셀 이동\n  Esc / 오른쪽 클릭 : 취소\n\n" +
             "■ 크기지정\n  빨간 박스를 드래그해 옮기고, 모서리를 끌어 크기 조절\n  숫자 상자로도 조절, Enter·더블클릭·[캡처]로 캡처\n  박스 위치와 크기는 기억됩니다.\n\n" +
             "■ 전체화면 : 확장 모니터까지 모두 한 장으로 캡처\n\n" +
-            "■ 스크롤 캡처\n  스크롤할 영역을 클릭하면 자동으로 내려가며 찍습니다.\n  Esc를 누르면 그때까지 찍은 만큼 저장합니다.\n\n" +
+            "■ 스크롤 캡처\n  단축키: 찍을 목록 위에 마우스를 올리고 누르면 클릭 없이 바로 시작\n  (카톡 사람목록처럼 클릭하면 닫히는 창도 됩니다)\n  실행창 버튼: 스크롤할 영역을 클릭하거나 드래그\n  Esc를 누르면 그때까지 찍은 만큼 저장합니다.\n\n" +
             "■ 트레이 아이콘(시계 옆)을 클릭하면 실행창이 열립니다.",
             AppInfo.Name + " 도움말", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }

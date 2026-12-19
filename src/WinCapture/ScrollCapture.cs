@@ -47,6 +47,11 @@ internal static class ScrollCapture
 
     private static Bitmap CaptureLoop(Rectangle area, ScrollStatusForm status)
     {
+        // 단축키(Ctrl·Shift 등)에서 손을 뗄 때까지 기다림: 누른 채로 휠이 돌면 확대/가로 스크롤이 됨
+        for (int i = 0; i < 100 && (IsKeyDown(VK_CONTROL) || IsKeyDown(VK_SHIFT) || IsKeyDown(VK_MENU) ||
+                                    IsKeyDown(VK_LWIN) || IsKeyDown(VK_RWIN)); i++)
+            Thread.Sleep(30);
+
         var center = new Point(area.X + area.Width / 2, area.Y + area.Height / 2);
         SetCursorPos(center.X, center.Y);
         Thread.Sleep(150);
@@ -95,6 +100,20 @@ internal static class ScrollCapture
 
                 if (header < 0)
                 {
+                    // 양옆 메뉴·패널처럼 움직이지 않는 세로 영역은 빼고, 움직이는 부분만 사용
+                    var band = MovingColumns(first.Bmp, cur.Bmp);
+                    if (band.Width > 20 && band.Width < first.Bmp.Width - 8)
+                    {
+                        var nf = Recrop(first, band);
+                        var nc = Recrop(cur, band);
+                        first.Dispose();
+                        cur.Dispose();
+                        first = nf;
+                        last = nf;
+                        cur = nc;
+                        area = new Rectangle(area.X + band.X, area.Y, band.Width, area.Height);
+                        Log.Info($"스크롤 캡처: 움직이는 세로 영역만 사용 x={band.X}, 너비 {band.Width}");
+                    }
                     (header, footer) = FindStatic(last, cur);
                     // 첫 화면은 바닥글 위까지 넣음 (바닥글은 마지막에 한 번만)
                     pieces.Add(ScreenGrabber.Crop(first.Bmp, new Rectangle(0, 0, first.Bmp.Width, first.H - footer)));
@@ -173,6 +192,68 @@ internal static class ScrollCapture
             if (stable && (!SameFrame(before, a) || i >= 3)) break;
         }
         return a;
+    }
+
+    private static Frame Recrop(Frame f, Rectangle band)
+    {
+        var nf = new Frame { Bmp = ScreenGrabber.Crop(f.Bmp, new Rectangle(band.X, 0, band.Width, f.H)) };
+        Describe(nf);
+        return nf;
+    }
+
+    /// <summary>
+    /// 두 화면에서 바뀐 픽셀이 있는 가로 범위 (= 스크롤로 움직이는 부분).
+    /// 양옆의 같은 배경색 여백은 포함하고, 색이 다른 메뉴·패널은 뺍니다.
+    /// </summary>
+    private static unsafe Rectangle MovingColumns(Bitmap a, Bitmap b)
+    {
+        int w = Math.Min(a.Width, b.Width), h = Math.Min(a.Height, b.Height);
+        var da = a.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        var db = b.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            uint Px(BitmapData d, int x, int y) => ((uint*)((byte*)d.Scan0 + (long)y * d.Stride))[x] & 0xFFFFFF;
+            int x0 = w, x1 = -1;
+            for (int y = 0; y < h; y++)
+            {
+                uint* ra = (uint*)((byte*)da.Scan0 + (long)y * da.Stride);
+                uint* rb = (uint*)((byte*)db.Scan0 + (long)y * db.Stride);
+                for (int x = 0; x < w; x++)
+                {
+                    if (((ra[x] ^ rb[x]) & 0xFFFFFF) == 0) continue;
+                    if (x < x0) x0 = x;
+                    if (x > x1) x1 = x;
+                }
+            }
+            if (x1 < x0) return new Rectangle(0, 0, w, h);
+
+            // 움직이는 부분의 바탕색 (가장 많은 색)
+            var count = new Dictionary<uint, int>();
+            for (int y = 0; y < h; y += 3)
+                for (int x = x0; x <= x1; x += 3)
+                {
+                    uint c = Px(da, x, y);
+                    count[c] = count.TryGetValue(c, out int n) ? n + 1 : 1;
+                }
+            uint bg = count.MaxBy(kv => kv.Value).Key;
+
+            // 내용 옆 여백(대부분 바탕색인 세로줄)까지 넓힘. 고정 머리글 같은 줄이 있어도 60% 이상이면 여백으로 봄.
+            bool Margin(int x)
+            {
+                int same = 0, all = 0;
+                for (int y = 0; y < h; y += 2, all++)
+                    if (Px(da, x, y) == bg) same++;
+                return same >= all * 6 / 10;
+            }
+            while (x0 > 0 && Margin(x0 - 1)) x0--;
+            while (x1 < w - 1 && Margin(x1 + 1)) x1++;
+            return new Rectangle(x0, 0, x1 - x0 + 1, h);
+        }
+        finally
+        {
+            a.UnlockBits(da);
+            b.UnlockBits(db);
+        }
     }
 
     private static Frame Grab(Rectangle area)
