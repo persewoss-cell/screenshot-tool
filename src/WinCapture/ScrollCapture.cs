@@ -76,6 +76,31 @@ internal static class ScrollCapture
         int total = 0;
         int noMove = 0;
         int maxHeight = MaxHeightCap;
+        int settleMs = 0;                  // 사진이 늦게 뜨는 화면이면 스크롤 뒤 이만큼 더 기다림
+        Rectangle lastPieceSrc = Rectangle.Empty; // 마지막 조각을 last 화면의 어디서 잘랐는지
+
+        void Wheel(int delta)
+        {
+            SetCursorPos(center.X, center.Y);
+            Thread.Sleep(15);
+            SendWheel(delta);
+            if (park is Point pk) { Thread.Sleep(40); SetCursorPos(pk.X, pk.Y); }
+        }
+
+        Frame Settle(Frame f)
+        {
+            if (f == null || settleMs <= 0) return f;
+            Thread.Sleep(settleMs);
+            for (int i = 0; i < 10; i++)
+            {
+                var g = Grab(area);
+                if (SameFrame(f, g)) { g.Dispose(); break; }
+                f.Dispose();
+                f = g;
+                Thread.Sleep(200);
+            }
+            return f;
+        }
 
         try
         {
@@ -90,12 +115,9 @@ internal static class ScrollCapture
                     int middle = last.H - Math.Max(0, header) - footer;
                     notches = Math.Clamp((int)(middle * 0.6 / pxPerNotch), 1, 10);
                 }
-                SetCursorPos(center.X, center.Y);
-                Thread.Sleep(15);
-                SendWheel(-120 * notches);
-                if (park is Point pk) { Thread.Sleep(40); SetCursorPos(pk.X, pk.Y); }
+                Wheel(-120 * notches);
 
-                var cur = WaitStable(area, last);
+                var cur = Settle(WaitStable(area, last));
                 if (cur == null) break; // Esc
 
                 if (SameFrame(last, cur))
@@ -127,22 +149,51 @@ internal static class ScrollCapture
                     maxHeight = (int)Math.Min(MaxHeightCap, MaxPixels / Math.Max(1, first.Bmp.Width));
                     (header, footer) = FindStatic(last, cur);
                     // 첫 화면은 바닥글 위까지 넣음 (바닥글은 마지막에 한 번만)
-                    pieces.Add(ScreenGrabber.Crop(first.Bmp, new Rectangle(0, 0, first.Bmp.Width, first.H - footer)));
+                    lastPieceSrc = new Rectangle(0, 0, first.Bmp.Width, first.H - footer);
+                    pieces.Add(ScreenGrabber.Crop(first.Bmp, lastPieceSrc));
                     total = first.H - footer;
                     Log.Info($"스크롤 캡처: 영역 {area}, 머리글 {header}px, 바닥글 {footer}px");
                 }
 
                 int dy = FindShift(last, cur, header, last.H - footer, skipY);
-                if (dy <= 0)
+                if (dy <= 0 && !Stop())
                 {
-                    // 사진(프로필 등)이 늦게 뜨는 화면: 잠깐 기다렸다 다시 찍고, 줄이 조금 달라도 맞춰 봄
-                    Log.Info($"스크롤 캡처: step {step} 이어지는 위치를 못 찾아 다시 확인");
-                    Thread.Sleep(700);
-                    var again = Grab(area);
-                    cur.Dispose();
-                    cur = again;
-                    dy = FindShift(last, cur, header, last.H - footer, skipY);
-                    if (dy <= 0) dy = FindShift(last, cur, header, last.H - footer, skipY, maxBad: 16, minScore: 0.7);
+                    // 카톡 프로필 사진처럼 늦게 뜨는 화면: 앞 화면을 찍을 때 아직 안 뜬 사진이 있어서 비교가 어긋남.
+                    // 한 번 되돌아가 사진이 다 뜬 앞 화면을 다시 찍고(결과 조각도 교체), 다시 내려가 비교.
+                    // 이후로는 스크롤마다 사진이 뜰 때까지 조금 더 기다림.
+                    Log.Info($"스크롤 캡처: step {step} 이어지는 위치를 못 찾아 되돌아가 다시 찍음");
+                    settleMs = 900;
+                    Wheel(120 * notches);
+                    var back = Settle(WaitStable(area, cur));
+                    if (back != null && SamePosition(last, back, header, back.H - footer))
+                    {
+                        pieces[^1].Dispose();
+                        pieces[^1] = ScreenGrabber.Crop(back.Bmp, lastPieceSrc);
+                        if (ReferenceEquals(last, first)) { first.Dispose(); first = back; }
+                        else last.Dispose();
+                        last = back;
+                        Wheel(-120 * notches);
+                        var again = Settle(WaitStable(area, last));
+                        if (again != null)
+                        {
+                            cur.Dispose();
+                            cur = again;
+                            dy = FindShift(last, cur, header, last.H - footer, skipY);
+                        }
+                    }
+                    else
+                    {
+                        Log.Info("스크롤 캡처: 되돌아간 위치가 달라 비교만 다시 함");
+                        back?.Dispose();
+                        Wheel(-120 * notches);
+                        var again = Settle(WaitStable(area, last));
+                        if (again != null)
+                        {
+                            cur.Dispose();
+                            cur = again;
+                            dy = FindShift(last, cur, header, last.H - footer, skipY);
+                        }
+                    }
                 }
                 if (dy <= 0)
                 {
@@ -157,7 +208,8 @@ internal static class ScrollCapture
 
                 int take = Math.Min(dy, maxHeight - total);
                 int bottom = cur.H - footer;
-                pieces.Add(ScreenGrabber.Crop(cur.Bmp, new Rectangle(0, bottom - dy, cur.Bmp.Width, take)));
+                lastPieceSrc = new Rectangle(0, bottom - dy, cur.Bmp.Width, take);
+                pieces.Add(ScreenGrabber.Crop(cur.Bmp, lastPieceSrc));
                 total += take;
 
                 if (!ReferenceEquals(last, first)) last.Dispose();
@@ -217,6 +269,19 @@ internal static class ScrollCapture
             if (stable && (!SameFrame(before, a) || i >= 3)) break;
         }
         return a;
+    }
+
+    /// <summary>두 화면이 같은 스크롤 위치인지 (늦게 뜬 사진 때문에 일부 줄은 달라도 됨).</summary>
+    private static bool SamePosition(Frame a, Frame b, int top, int bottom)
+    {
+        int compared = 0, same = 0;
+        for (int y = Math.Max(0, top); y < Math.Min(bottom, Math.Min(a.H, b.H)); y++)
+        {
+            if (a.Uniform[y] && b.Uniform[y]) continue;
+            compared++;
+            if (a.Hash[y] == b.Hash[y]) same++;
+        }
+        return compared > 0 && same >= compared * 3 / 10;
     }
 
     private static Frame Recrop(Frame f, Rectangle band)
