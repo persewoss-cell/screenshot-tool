@@ -395,7 +395,7 @@ if ($pr) {
     Check '팝업 재현: 스크롤 캡처 저장' $ok
     if ($ok) {
         $s = LastSize; $sw = [int]$s.Split('x')[0]
-        Check '팝업 재현: 목록이 길게 찍힘' ([int]$s.Split('x')[1] -gt $pr[3] * 3) "$s (팝업 $($pr[2])x$($pr[3]))"
+        Check '팝업 재현: 목록 끝까지 찍힘 (300명)' ([int]$s.Split('x')[1] -ge 5900) "$s (팝업 $($pr[2])x$($pr[3]))"
         Check '팝업 재현: 뒤 창이 아니라 팝업 목록만' ($sw -le $pr[2]) "$s (팝업 $($pr[2])x$($pr[3]))"
     }
     Check '팝업 재현: 캡처 후에도 팝업 유지' (Visible 'popuptest')
@@ -440,7 +440,7 @@ if ($er) {
         }
         $h = $bmp.Height; $bmp.Dispose()
         $w0 = [int]$s.Split('x')[0]
-        Check '웹페이지: 페이지가 길게 이어짐' ($h -gt $er[3] * 4) $s
+        Check '웹페이지: 페이지 끝까지 이어짐 (7850px)' ([math]::Abs($h - 7850) -le 40) $s
         Check '웹페이지: 양옆 고정 패널은 빼고 가운데만' ($w0 -lt $er[2] - 300 -and $w0 -gt 300) "$s (창 $($er[2])x$($er[3]))"
         Check '웹페이지: 고정 메뉴바는 한 번만' ($red -ge 40 -and $red -le 80) "빨간 줄 $red px"
         Check '웹페이지: 고정 바닥글은 맨 아래 한 번만' ($blue -ge 25 -and $blue -le 60 -and $firstBlue -gt $h - 80) "파란 줄 $blue px, 시작 $firstBlue / $h"

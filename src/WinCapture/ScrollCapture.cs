@@ -135,7 +135,9 @@ internal static class ScrollCapture
                     cur.Dispose();
                     break;
                 }
-                if (pxPerNotch == 0) pxPerNotch = Math.Max(1, dy / notches);
+                // 프로그램에 따라 휠이 가속되거나 앞의 스크롤이 겹쳐 더 많이 움직일 때가 있어서, 가장 많이 움직인 값 기준으로
+                // 다음 휠 칸 수를 정함 (화면보다 많이 넘어가 이어 붙일 곳을 잃지 않게)
+                pxPerNotch = Math.Max(pxPerNotch, Math.Max(1, dy / notches));
                 Log.Info($"스크롤 캡처: step {step} 휠 {notches}칸 → {dy}px 이동");
 
                 int take = Math.Min(dy, MaxHeight - total);
