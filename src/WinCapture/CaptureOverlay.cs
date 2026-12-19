@@ -41,6 +41,21 @@ internal sealed class CaptureOverlay : Form
     private bool _noActivate;
     private readonly System.Windows.Forms.Timer _escTimer = new() { Interval = 30 };
     private bool _escWasDown = true;
+    private bool _escHotkey;
+    private const int EscHotkeyId = 0x7E5C;
+
+    private void ReleaseEscHotkey()
+    {
+        if (_escHotkey && IsHandleCreated) UnregisterHotKey(Handle, EscHotkeyId);
+        _escHotkey = false;
+        _escTimer.Stop();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!Visible) ReleaseEscHotkey();
+    }
 
     // 크기지정 편집 상태
     private enum Zone { None, Move, N, S, E, W, NE, NW, SE, SW }
@@ -171,7 +186,7 @@ internal sealed class CaptureOverlay : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        _escTimer.Stop();
+        ReleaseEscHotkey();
         _escTimer.Dispose();
         ReleaseDCs();
         base.OnFormClosed(e);
@@ -187,7 +202,10 @@ internal sealed class CaptureOverlay : Form
     {
         base.OnShown(e);
         _escWasDown = IsKeyDown(VK_ESCAPE);
-        _escTimer.Start();
+        // 포커스가 없어도 Esc를 확실히 받도록, 캡처 화면이 떠 있는 동안만 Esc를 단축키로 등록
+        // (실패하면 키 상태 확인 방식으로 대신함)
+        _escHotkey = RegisterHotKey(Handle, EscHotkeyId, 0, VK_ESCAPE);
+        if (!_escHotkey) _escTimer.Start();
         if (!_noActivate) ForceForeground(Handle);
         _cursor = PointToClient(Cursor.Position);
         SyncFixedUi();
@@ -497,6 +515,7 @@ internal sealed class CaptureOverlay : Form
         r.Intersect(ClientRectangle);
         if (r.Width < 1 || r.Height < 1) return;
         _finished = true;
+        ReleaseEscHotkey();
         RegionSelected?.Invoke(r);
     }
 
@@ -504,6 +523,7 @@ internal sealed class CaptureOverlay : Form
     {
         if (_finished) return;
         _finished = true;
+        ReleaseEscHotkey();
         Cancelled?.Invoke();
     }
 
@@ -683,6 +703,11 @@ internal sealed class CaptureOverlay : Form
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_DPICHANGED) return; // 모니터 DPI가 달라도 크기를 바꾸지 않음
+        if (m.Msg == WM_HOTKEY && (int)m.WParam == EscHotkeyId)
+        {
+            Cancel();
+            return;
+        }
         if (m.Msg == WM_WINDOWPOSCHANGING && KeepBelow != IntPtr.Zero)
         {
             var pos = Marshal.PtrToStructure<WINDOWPOS>(m.LParam);

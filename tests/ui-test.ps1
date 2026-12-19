@@ -303,6 +303,8 @@ Write-Host "메모장: $npw"
 if ($npw) {
     $a = ($npw.Split('|')[1]).Split(',') | ForEach-Object { [int]$_ }
     $cx = $a[0] + [int]($a[2] / 2); $cy = $a[1] + [int]($a[3] / 2)
+    [W]::Click($a[0] + 200, $a[1] + 12)   # 제목줄을 눌러 메모장을 맨 앞으로
+    Start-Sleep -Milliseconds 500
     Hotkey 0x57
     WaitVisible '윈캡쳐 캡처' | Out-Null
     [W]::Move($cx, $cy); Start-Sleep -Milliseconds 400
