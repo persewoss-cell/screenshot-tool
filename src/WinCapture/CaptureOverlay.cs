@@ -630,8 +630,11 @@ internal sealed class CaptureOverlay : Form
     {
         var mon = MonitorClientBounds(_cursor);
         var size = TextRenderer.MeasureText(g, text, LabelFont);
-        var box = new Rectangle(mon.X + (mon.Width - size.Width - 24) / 2, mon.Y + 16, size.Width + 24, size.Height + 12);
-        if (box.Contains(_cursor)) box.Y = mon.Bottom - box.Height - 16;
+        // 실행창(왼쪽 위)에 가리지 않게 화면 아래쪽 가운데에 표시
+        var wa = Screen.FromPoint(new Point(_cursor.X + _virtual.X, _cursor.Y + _virtual.Y)).WorkingArea;
+        wa.Offset(-_virtual.X, -_virtual.Y);
+        var box = new Rectangle(mon.X + (mon.Width - size.Width - 24) / 2, wa.Bottom - size.Height - 12 - 16, size.Width + 24, size.Height + 12);
+        if (box.Contains(_cursor) || box.IntersectsWith(_highlight)) box.Y = mon.Y + 16;
         using var bg = new SolidBrush(Color.FromArgb(220, 20, 20, 20));
         g.FillRectangle(bg, box);
         TextRenderer.DrawText(g, text, LabelFont, box, Color.White,
