@@ -85,6 +85,19 @@ internal sealed class LauncherForm : Form
         }
     }
 
+    // 실행창 버튼을 눌러도 원래 창(카톡 팝업 등)의 포커스를 뺏지 않음
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= (int)NativeMethods.WS_EX_NOACTIVATE;
+            return cp;
+        }
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);

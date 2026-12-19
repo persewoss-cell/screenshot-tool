@@ -9,9 +9,11 @@ namespace WinCapture;
 /// </summary>
 internal static class ScrollCapture
 {
-    private const int MaxSteps = 120;
+    private const int MaxSteps = 200;
     private const int MaxHeight = 30000;
     private const int IgnoreRightPx = 24; // 스크롤바 영역은 비교에서 제외
+    private const int Buckets = 64;       // 한 줄을 64칸으로 나눠 밝기 평균으로 비교
+    private const int Tolerance = 6;      // 칸별 밝기 차이 허용치 (글자 번짐 등)
 
     public static async Task<Bitmap> RunAsync(Rectangle area)
     {
@@ -30,78 +32,166 @@ internal static class ScrollCapture
         }
     }
 
+    /// <summary>한 장의 화면과 각 줄의 특징값.</summary>
+    private sealed class Frame : IDisposable
+    {
+        public Bitmap Bmp;
+        public byte[] Sig;      // 줄마다 Buckets개 밝기
+        public bool[] Uniform;  // 한 가지 색으로만 된 줄
+        public ulong[] Hash;    // 완전히 같은지 빠르게 확인용
+        public int H => Bmp.Height;
+        public void Dispose() => Bmp?.Dispose();
+    }
+
+    private static bool Stop() => IsKeyDown(VK_ESCAPE) || IsKeyDown(VK_RBUTTON);
+
     private static Bitmap CaptureLoop(Rectangle area, ScrollStatusForm status)
     {
         var center = new Point(area.X + area.Width / 2, area.Y + area.Height / 2);
         SetCursorPos(center.X, center.Y);
-        Thread.Sleep(120);
+        Thread.Sleep(150);
 
-        int notches = Math.Clamp(area.Height / 220, 1, 5);
-        var first = ScreenGrabber.Grab(area);
-        var prevHashes = RowHashes(first, out var prevUniform);
-        var segments = new List<(Bitmap bmp, int fromY)> { (first, 0) };
-        int total = first.Height;
+        var pieces = new List<Bitmap>();   // 결과 이미지 조각 (위에서부터)
+        var first = Grab(area);
+        Frame last = first;
+        int header = -1, footer = 0;       // 움직이지 않는 머리글/바닥글 높이 (첫 스크롤에서 결정)
+        int pxPerNotch = 0;
+        int total = 0;
         int noMove = 0;
 
-        for (int step = 0; step < MaxSteps && total < MaxHeight; step++)
+        try
         {
-            if (IsKeyDown(VK_ESCAPE) || IsKeyDown(VK_RBUTTON)) break;
-
-            SetCursorPos(center.X, center.Y);
-            SendWheel(-120 * notches);
-            Thread.Sleep(380);
-            if (IsKeyDown(VK_ESCAPE) || IsKeyDown(VK_RBUTTON)) break;
-
-            var cur = ScreenGrabber.Grab(area);
-            var curHashes = RowHashes(cur, out var curUniform);
-            int dy = FindShift(prevHashes, prevUniform, curHashes, curUniform);
-
-            if (dy <= 0)
+            for (int step = 0; step < MaxSteps && total < MaxHeight; step++)
             {
-                cur.Dispose();
-                // 부드러운 스크롤이 아직 끝나지 않았을 수 있으니 한 번 더 기다려 봄
-                if (++noMove >= 2) break;
-                Thread.Sleep(300);
-                continue;
-            }
-            noMove = 0;
-            segments.Add((cur, cur.Height - dy));
-            total += dy;
-            prevHashes = curHashes;
-            prevUniform = curUniform;
-            status.SetText($"스크롤 캡처 중... {total}px  (Esc: 멈추기)");
-        }
+                if (Stop()) break;
 
-        total = Math.Min(total, MaxHeight);
-        var result = new Bitmap(area.Width, total, PixelFormat.Format32bppPArgb);
-        using (var g = Graphics.FromImage(result))
+                // 처음엔 한 칸만 굴려서 한 칸에 몇 픽셀 움직이는지 잼
+                int notches = 1;
+                if (pxPerNotch > 0)
+                {
+                    int middle = last.H - Math.Max(0, header) - footer;
+                    notches = Math.Clamp((int)(middle * 0.6 / pxPerNotch), 1, 10);
+                }
+                SetCursorPos(center.X, center.Y);
+                SendWheel(-120 * notches);
+
+                var cur = WaitStable(area, last);
+                if (cur == null) break; // Esc
+
+                if (SameFrame(last, cur))
+                {
+                    cur.Dispose();
+                    if (++noMove >= 2) break; // 끝까지 내려감
+                    continue;
+                }
+                noMove = 0;
+
+                if (header < 0)
+                {
+                    (header, footer) = FindStatic(last, cur);
+                    // 첫 화면은 바닥글 위까지 넣음 (바닥글은 마지막에 한 번만)
+                    pieces.Add(ScreenGrabber.Crop(first.Bmp, new Rectangle(0, 0, first.Bmp.Width, first.H - footer)));
+                    total = first.H - footer;
+                    Log.Info($"스크롤 캡처: 영역 {area}, 머리글 {header}px, 바닥글 {footer}px");
+                }
+
+                int dy = FindShift(last, cur, header, last.H - footer);
+                if (dy <= 0)
+                {
+                    Log.Info($"스크롤 캡처: 이어지는 위치를 찾지 못해 멈춤 (step {step})");
+                    cur.Dispose();
+                    break;
+                }
+                if (pxPerNotch == 0) pxPerNotch = Math.Max(1, dy / notches);
+
+                int take = Math.Min(dy, MaxHeight - total);
+                int bottom = cur.H - footer;
+                pieces.Add(ScreenGrabber.Crop(cur.Bmp, new Rectangle(0, bottom - dy, cur.Bmp.Width, take)));
+                total += take;
+
+                if (!ReferenceEquals(last, first)) last.Dispose();
+                last = cur;
+                status.SetText($"스크롤 캡처 중... {total}px  (Esc: 멈추기)");
+            }
+
+            if (header < 0)
+            {
+                // 한 번도 스크롤되지 않음: 보이는 화면만
+                pieces.Add(ScreenGrabber.Crop(first.Bmp, new Rectangle(0, 0, first.Bmp.Width, first.H)));
+                total = first.H;
+                Log.Info("스크롤 캡처: 스크롤되지 않아 보이는 화면만 저장");
+            }
+            else if (footer > 0)
+            {
+                pieces.Add(ScreenGrabber.Crop(last.Bmp, new Rectangle(0, last.H - footer, last.Bmp.Width, footer)));
+                total += footer;
+            }
+
+            var result = new Bitmap(area.Width, Math.Max(1, total), PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(result))
+            {
+                int y = 0;
+                foreach (var p in pieces)
+                {
+                    if (p == null) continue;
+                    g.DrawImageUnscaled(p, 0, y);
+                    y += p.Height;
+                }
+            }
+            return result;
+        }
+        finally
         {
-            int y = 0;
-            foreach (var (bmp, fromY) in segments)
-            {
-                int h = Math.Min(bmp.Height - fromY, total - y);
-                if (h <= 0) break;
-                g.DrawImage(bmp, new Rectangle(0, y, bmp.Width, h), new Rectangle(0, fromY, bmp.Width, h), GraphicsUnit.Pixel);
-                y += h;
-            }
+            foreach (var p in pieces) p?.Dispose();
+            if (!ReferenceEquals(last, first)) last.Dispose();
+            first.Dispose();
         }
-        foreach (var (bmp, _) in segments) bmp.Dispose();
-        return result;
     }
 
-    /// <summary>각 행의 해시값. 한 색으로만 된 행(빈 줄)은 따로 표시합니다.</summary>
-    private static unsafe ulong[] RowHashes(Bitmap bmp, out bool[] uniform)
+    /// <summary>부드러운 스크롤이 멈출 때까지 기다렸다가 찍습니다.</summary>
+    private static Frame WaitStable(Rectangle area, Frame before)
     {
-        int w = Math.Max(1, bmp.Width - (bmp.Width > IgnoreRightPx * 3 ? IgnoreRightPx : 0));
+        Thread.Sleep(120);
+        var a = Grab(area);
+        for (int i = 0; i < 15; i++) // 최대 약 1.5초
+        {
+            if (Stop()) { a.Dispose(); return null; }
+            Thread.Sleep(100);
+            var b = Grab(area);
+            bool stable = SameFrame(a, b);
+            a.Dispose();
+            a = b;
+            // 화면이 멈췄고, 바뀌었거나(스크롤됨) 충분히 기다렸으면
+            if (stable && (!SameFrame(before, a) || i >= 3)) break;
+        }
+        return a;
+    }
+
+    private static Frame Grab(Rectangle area)
+    {
+        var f = new Frame { Bmp = ScreenGrabber.Grab(area) };
+        Describe(f);
+        return f;
+    }
+
+    private static unsafe void Describe(Frame f)
+    {
+        var bmp = f.Bmp;
+        int w = bmp.Width > IgnoreRightPx * 3 ? bmp.Width - IgnoreRightPx : bmp.Width;
         int h = bmp.Height;
-        var hashes = new ulong[h];
-        uniform = new bool[h];
+        f.Sig = new byte[h * Buckets];
+        f.Uniform = new bool[h];
+        f.Hash = new ulong[h];
         var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         try
         {
+            var sums = new int[Buckets];
+            var counts = new int[Buckets];
+            for (int x = 0; x < w; x++) counts[x * Buckets / w]++;
             for (int y = 0; y < h; y++)
             {
                 uint* row = (uint*)((byte*)data.Scan0 + (long)y * data.Stride);
+                Array.Clear(sums);
                 ulong hash = 1469598103934665603UL;
                 uint firstPx = row[0] & 0xFFFFFF;
                 bool same = true;
@@ -110,54 +200,78 @@ internal static class ScrollCapture
                     uint px = row[x] & 0xFFFFFF;
                     if (px != firstPx) same = false;
                     hash = (hash ^ px) * 1099511628211UL;
+                    int lum = (int)(((px >> 16) & 0xFF) * 299 + ((px >> 8) & 0xFF) * 587 + (px & 0xFF) * 114) / 1000;
+                    sums[x * Buckets / w] += lum;
                 }
-                hashes[y] = hash;
-                uniform[y] = same;
+                int o = y * Buckets;
+                for (int b = 0; b < Buckets; b++) f.Sig[o + b] = (byte)(counts[b] > 0 ? sums[b] / counts[b] : 0);
+                f.Uniform[y] = same;
+                f.Hash[y] = hash;
             }
         }
         finally
         {
             bmp.UnlockBits(data);
         }
-        return hashes;
+    }
+
+    private static bool RowEq(Frame a, int ya, Frame b, int yb)
+    {
+        if (a.Hash[ya] == b.Hash[yb]) return true;
+        int oa = ya * Buckets, ob = yb * Buckets;
+        for (int i = 0; i < Buckets; i++)
+            if (Math.Abs(a.Sig[oa + i] - b.Sig[ob + i]) > Tolerance) return false;
+        return true;
+    }
+
+    private static bool SameFrame(Frame a, Frame b)
+    {
+        int h = Math.Min(a.H, b.H), diff = 0;
+        for (int y = 0; y < h; y++)
+            if (a.Hash[y] != b.Hash[y] && ++diff > 2) return false;
+        return true;
+    }
+
+    /// <summary>스크롤해도 제자리에 있는 위쪽/아래쪽 줄 수 (고정 메뉴바, 입력창 등).</summary>
+    private static (int header, int footer) FindStatic(Frame a, Frame b)
+    {
+        int h = Math.Min(a.H, b.H);
+        int max = (int)(h * 0.4);
+        int top = 0;
+        while (top < max && RowEq(a, top, b, top)) top++;
+        int bottom = 0;
+        while (bottom < max && RowEq(a, h - 1 - bottom, b, h - 1 - bottom)) bottom++;
+        return (top, bottom);
     }
 
     /// <summary>
-    /// 이전 화면 대비 내용이 위로 몇 픽셀 올라갔는지 찾습니다.
-    /// 0 이하면 움직이지 않은 것(끝까지 스크롤됨)으로 봅니다.
+    /// [top, bottom) 영역에서 내용이 위로 몇 픽셀 올라갔는지 찾습니다. 못 찾으면 0.
     /// </summary>
-    private static int FindShift(ulong[] prev, bool[] prevUniform, ulong[] cur, bool[] curUniform)
+    private static int FindShift(Frame prev, Frame cur, int top, int bottom)
     {
-        int h = Math.Min(prev.Length, cur.Length);
-
-        // 완전히 같은 화면이면 더 이상 스크롤되지 않은 것
-        int same = 0;
-        for (int y = 0; y < h; y++) if (prev[y] == cur[y]) same++;
-        if (same >= h - 2) return 0;
-
-        int bestDy = -1;
+        int region = bottom - top;
+        if (region < 16) return 0;
+        int bestDy = 0, bestMatches = 0;
         double bestScore = 0;
-        int bestMatches = 0;
-        for (int dy = 1; dy < h - 8; dy++)
+        for (int dy = 1; dy <= region - 8; dy++)
         {
-            int overlap = h - dy;
             int compared = 0, matches = 0;
-            for (int y = 0; y < overlap; y++)
+            for (int y = top; y < bottom - dy; y++)
             {
-                if (curUniform[y] && prevUniform[y + dy]) continue;
+                if (cur.Uniform[y] && prev.Uniform[y + dy]) continue;
                 compared++;
-                if (prev[y + dy] == cur[y]) matches++;
+                if (RowEq(prev, y + dy, cur, y)) matches++;
             }
             if (compared < 6) continue;
             double score = (double)matches / compared;
-            if (score > bestScore + 0.0001 || (Math.Abs(score - bestScore) < 0.0001 && matches > bestMatches))
+            if (score > bestScore + 0.0001 || (Math.Abs(score - bestScore) <= 0.0001 && matches > bestMatches))
             {
                 bestScore = score;
                 bestDy = dy;
                 bestMatches = matches;
             }
         }
-        return bestScore >= 0.5 && bestMatches >= 5 ? bestDy : 0;
+        return bestScore >= 0.8 && bestMatches >= 5 ? bestDy : 0;
     }
 
     /// <summary>캡처 영역 밖에 띄우는 작은 안내창.</summary>

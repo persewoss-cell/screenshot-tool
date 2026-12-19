@@ -149,7 +149,6 @@ internal sealed class AppController : ApplicationContext
             if (!_launcher.Visible) _launcher.PlaceAt(_settings.LauncherLeft, _settings.LauncherTop);
             _launcher.SetActiveMode(null);
             _launcher.Show();
-            NativeMethods.ForceForeground(_launcher.Handle);
         }
     }
 
@@ -187,7 +186,6 @@ internal sealed class AppController : ApplicationContext
             // 오버레이가 이미 떠 있으면 같은 정지 화면에서 방식만 바꿈
             _overlay.SetMode(mode);
             _launcher.SetActiveMode(mode);
-            NativeMethods.ForceForeground(_overlay.Handle);
             return;
         }
         StartCapture(mode);
@@ -243,9 +241,8 @@ internal sealed class AppController : ApplicationContext
             _launcher.SetActiveMode(mode);
             _launcher.Show();
         }
-        // 키보드(Esc, Enter, 방향키)는 오버레이가 받도록
-        NativeMethods.ForceForeground(overlay.Handle);
-        overlay.Activate();
+        // 크기지정만 키보드 입력을 받도록 앞으로 가져옴 (나머지는 원래 창의 포커스를 유지)
+        if (mode == CaptureMode.FixedSize) NativeMethods.ForceForeground(overlay.Handle);
         Log.Info($"오버레이 표시: {mode}, 실행창={withLauncher}, 화면={_frozenVirtual}");
     }
 

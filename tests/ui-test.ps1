@@ -29,6 +29,7 @@ public static class W
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int n);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    public static string ForegroundTitle() { var sb = new StringBuilder(256); GetWindowText(GetForegroundWindow(), sb, 256); return sb.ToString(); }
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
 
     static void SendKey(ushort vk, bool up)
@@ -311,16 +312,107 @@ if ($npw) {
     Check '창 캡처 → 저장' $ok
     if ($ok) { $s = LastSize; Check '창 캡처 크기 ≈ 메모장 창' ([math]::Abs([int]$s.Split('x')[0] - $a[2]) -le 20) "$s (창 $($a[2])x$($a[3]))" }
 
+    [W]::Click($cx, $cy)   # 메모장에 포커스
+    Start-Sleep -Milliseconds 300
     Hotkey 0x53
     WaitVisible '윈캡쳐 캡처' | Out-Null
     [W]::Move($cx, $cy + 40); Start-Sleep -Milliseconds 400
     Shot '07-scroll-hover'
+    $fg = [W]::ForegroundTitle()
+    Check '캡처 화면이 원래 창의 포커스를 뺏지 않음' ($fg -like '*long*') "앞 창: $fg"
     [W]::Click($cx, $cy + 40)
     $ok = WaitFiles 7 60
     Check '스크롤 캡처 → 저장' $ok
     if ($ok) { $s = LastSize; Check '스크롤 캡처가 창보다 길게' ([int]$s.Split('x')[1] -gt $a[3] * 2) $s }
     Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
 } else { Check '메모장 찾기' $false }
+
+# ── 7-2. 카톡 사람목록 재현: 포커스를 잃으면 닫히는 팝업 + 긴 목록 ──
+$popupScript = Join-Path $out 'popup.ps1'
+@'
+Add-Type -AssemblyName System.Windows.Forms
+$f = New-Object Windows.Forms.Form
+$f.Text = 'popuptest'; $f.StartPosition = 'Manual'; $f.Location = New-Object Drawing.Point(560, 80); $f.Size = New-Object Drawing.Size(300, 480); $f.TopMost = $true
+$lb = New-Object Windows.Forms.ListBox
+$lb.Dock = 'Fill'; $lb.IntegralHeight = $false; $lb.Font = New-Object Drawing.Font('Malgun Gothic', 11)
+1..300 | ForEach-Object { [void]$lb.Items.Add("사람 $_  홍길동$_") }
+$f.Controls.Add($lb)
+$f.Add_Deactivate({ $f.Close() })   # 카톡 팝업처럼 포커스를 잃으면 닫힘
+$f.Add_Shown({ $f.Activate(); $lb.Focus() })
+[Windows.Forms.Application]::Run($f)
+'@ | Set-Content -Encoding UTF8 $popupScript
+$pp = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-STA', '-File', $popupScript
+$t = 0; while (-not (Visible 'popuptest') -and $t -lt 100) { Start-Sleep -Milliseconds 100; $t++ }
+Start-Sleep -Milliseconds 800
+$pr = [W]::Find('popuptest')
+if ($pr) {
+    [W]::Click($pr[0] + 150, $pr[1] + 200)   # 팝업 안을 클릭해 포커스
+    Start-Sleep -Milliseconds 300
+    $before = (Files).Count
+    Hotkey 0x53
+    WaitVisible '윈캡쳐 캡처' | Out-Null
+    Start-Sleep -Milliseconds 400
+    Check '팝업 재현: 캡처 화면이 떠도 팝업 유지' (Visible 'popuptest')
+    $lb2 = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $lc)
+    $sbtn = $null
+    if ($lb2) { $sbtn = $lb2.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '스크롤'))) }
+    if ($sbtn) {
+        # 실행창 버튼을 눌러도 팝업이 닫히지 않아야 함
+        $r = $sbtn.Current.BoundingRectangle
+        [W]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+        Start-Sleep -Milliseconds 400
+        Check '팝업 재현: 실행창 버튼을 눌러도 팝업 유지' (Visible 'popuptest')
+    }
+    [W]::Move($pr[0] + 150, $pr[1] + 250); Start-Sleep -Milliseconds 400
+    Shot '09-popup-hover'
+    [W]::Click($pr[0] + 150, $pr[1] + 250)
+    $ok = WaitFiles ($before + 1) 60
+    Check '팝업 재현: 스크롤 캡처 저장' $ok
+    if ($ok) { $s = LastSize; Check '팝업 재현: 목록이 길게 찍힘' ([int]$s.Split('x')[1] -gt $pr[3] * 3) "$s (팝업 $($pr[2])x$($pr[3]))" }
+    Check '팝업 재현: 캡처 후에도 팝업 유지' (Visible 'popuptest')
+} else { Check '팝업 창 찾기' $false }
+Stop-Process -Id $pp.Id -Force -ErrorAction SilentlyContinue
+
+# ── 7-3. 웹페이지 재현: 고정 메뉴바(빨강)·바닥글(파랑) 있는 긴 페이지 (Edge) ──
+$html = Join-Path $out 'scrolltest.html'
+$rows = (1..250 | ForEach-Object { "<div class=r>줄 $_ &nbsp; 가나다라마바사 아자차카타파하 $_</div>" }) -join "`n"
+"<html><head><meta charset=utf-8><title>scrolltest</title><style>body{margin:0;font:16px 'Malgun Gothic'} header{position:sticky;top:0;height:60px;background:#ff0000} footer{position:sticky;bottom:0;height:40px;background:#0000ff} .r{height:30px;border-bottom:1px solid #ccc;padding-left:20px}</style></head><body><header></header>$rows<footer></footer></body></html>" | Set-Content -Encoding UTF8 $html
+$edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+if (-not (Test-Path $edge)) { $edge = "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe" }
+$ep = Start-Process $edge -PassThru -ArgumentList "--app=file:///$($html.Replace('\','/'))", '--window-size=760,560', '--window-position=120,80', '--no-first-run', '--no-default-browser-check', "--user-data-dir=$env:RUNNER_TEMP\edge"
+$t = 0; while (-not (Visible 'scrolltest') -and $t -lt 200) { Start-Sleep -Milliseconds 100; $t++ }
+Start-Sleep -Seconds 3
+$er = [W]::Find('scrolltest')
+if ($er) {
+    $ex = $er[0] + [int]($er[2] / 2); $ey = $er[1] + [int]($er[3] / 2)
+    [W]::Click($ex, $ey); Start-Sleep -Milliseconds 300
+    $before = (Files).Count
+    Hotkey 0x53
+    WaitVisible '윈캡쳐 캡처' | Out-Null
+    [W]::Move($ex, $ey); Start-Sleep -Milliseconds 400
+    Shot '10-web-hover'
+    [W]::Click($ex, $ey)
+    $ok = WaitFiles ($before + 1) 90
+    Check '웹페이지: 스크롤 캡처 저장' $ok
+    if ($ok) {
+        $s = LastSize
+        $f = (Files)[-1]
+        $bmp = New-Object System.Drawing.Bitmap $f.FullName
+        $red = 0; $blue = 0; $firstBlue = -1
+        for ($y = 0; $y -lt $bmp.Height; $y++) {
+            $c = $bmp.GetPixel(8, $y)
+            if ($c.R -gt 200 -and $c.G -lt 60 -and $c.B -lt 60) { $red++ }
+            if ($c.B -gt 200 -and $c.R -lt 60 -and $c.G -lt 60) { $blue++; if ($firstBlue -lt 0) { $firstBlue = $y } }
+        }
+        $h = $bmp.Height; $bmp.Dispose()
+        Check '웹페이지: 페이지가 길게 이어짐' ($h -gt $er[3] * 4) $s
+        Check '웹페이지: 고정 메뉴바는 한 번만' ($red -ge 40 -and $red -le 80) "빨간 줄 $red px"
+        Check '웹페이지: 고정 바닥글은 맨 아래 한 번만' ($blue -ge 25 -and $blue -le 60 -and $firstBlue -gt $h - 80) "파란 줄 $blue px, 시작 $firstBlue / $h"
+        Write-Host "웹페이지 결과: $s 빨강 $red 파랑 $blue"
+    }
+} else { Check 'Edge 창 찾기' $false }
+Stop-Process -Id $ep.Id -Force -ErrorAction SilentlyContinue
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 # ── 8. 겹쳤던 Ctrl+Shift+C 가 풀린 뒤 다시 등록되는지 (30초 재시도) ──
 $wait = 75 - ((Get-Date) - $started).TotalSeconds

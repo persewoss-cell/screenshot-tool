@@ -108,6 +108,10 @@ internal static class NativeMethods
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr value);
 
     [DllImport("user32.dll")] public static extern int GetMessage(out MSG msg, IntPtr hWnd, uint min, uint max);
     [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint threadId, uint msg, IntPtr wParam, IntPtr lParam);
@@ -129,14 +133,34 @@ internal static class NativeMethods
         try { DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref on, sizeof(int)); } catch { }
     }
 
-    /// <summary>다른 프로그램이 앞에 있어도 창을 맨 앞으로 가져와 키보드 입력(Esc 등)을 받게 합니다.</summary>
+    /// <summary>
+    /// 다른 프로그램이 앞에 있어도 창을 맨 앞으로 가져와 키보드 입력을 받게 합니다.
+    /// (예전처럼 Alt 키를 흉내 내지 않음: Alt가 다른 프로그램에 들어가 메뉴 모드가 되는 문제)
+    /// </summary>
     public static void ForceForeground(IntPtr hwnd)
     {
-        var inputs = new INPUT[2];
-        inputs[0].type = INPUT_KEYBOARD; inputs[0].u.ki.wVk = VK_MENU;
-        inputs[1].type = INPUT_KEYBOARD; inputs[1].u.ki.wVk = VK_MENU; inputs[1].u.ki.dwFlags = KEYEVENTF_KEYUP;
-        if (!IsKeyDown(VK_MENU)) SendInput(2, inputs, Marshal.SizeOf<INPUT>());
-        SetForegroundWindow(hwnd);
+        var fg = GetForegroundWindow();
+        if (fg == hwnd) return;
+        uint me = GetCurrentThreadId();
+        uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out _);
+        bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+        try
+        {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(me, fgThread, false);
+        }
+    }
+
+    /// <summary>창이 클릭돼도 포커스를 가져가지 않게(또는 다시 가져갈 수 있게) 합니다.</summary>
+    public static void SetNoActivate(IntPtr hwnd, bool noActivate)
+    {
+        long ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+        ex = noActivate ? ex | WS_EX_NOACTIVATE : ex & ~WS_EX_NOACTIVATE;
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex));
     }
 
     public static void SendWheel(int delta)

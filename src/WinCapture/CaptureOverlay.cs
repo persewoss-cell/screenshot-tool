@@ -38,6 +38,9 @@ internal sealed class CaptureOverlay : Form
     private bool _dragged;
     private Rectangle _highlight = Rectangle.Empty;
     private bool _finished;
+    private bool _noActivate;
+    private readonly System.Windows.Forms.Timer _escTimer = new() { Interval = 30 };
+    private bool _escWasDown = true;
 
     // 크기지정 편집 상태
     private enum Zone { None, Move, N, S, E, W, NE, NW, SE, SW }
@@ -56,6 +59,15 @@ internal sealed class CaptureOverlay : Form
         _mode = mode;
         _guide = guide;
         _finder = new WindowFinder();
+        // 크기지정(숫자 입력)을 빼고는 포커스를 가져가지 않음 → 카톡 팝업·메뉴 등이 닫히지 않고,
+        // 다른 프로그램에 키 입력이 섞이지 않음
+        _noActivate = mode != CaptureMode.FixedSize;
+        _escTimer.Tick += (_, _) =>
+        {
+            bool down = IsKeyDown(VK_ESCAPE);
+            if (down && !_escWasDown) Cancel();
+            _escWasDown = down;
+        };
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -125,6 +137,7 @@ internal sealed class CaptureOverlay : Form
         {
             var cp = base.CreateParams;
             cp.ExStyle |= (int)WS_EX_TOOLWINDOW; // Alt+Tab, 작업표시줄에 안 보이게
+            if (_noActivate) cp.ExStyle |= (int)(WS_EX_NOACTIVATE | WS_EX_TOPMOST);
             return cp;
         }
     }
@@ -154,8 +167,12 @@ internal sealed class CaptureOverlay : Form
         if (_hDim != IntPtr.Zero) { DeleteObject(_hDim); _hDim = IntPtr.Zero; }
     }
 
+    protected override bool ShowWithoutActivation => _noActivate;
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _escTimer.Stop();
+        _escTimer.Dispose();
         ReleaseDCs();
         base.OnFormClosed(e);
     }
@@ -169,7 +186,9 @@ internal sealed class CaptureOverlay : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        if (KeepBelow == IntPtr.Zero) ForceForeground(Handle);
+        _escWasDown = IsKeyDown(VK_ESCAPE);
+        _escTimer.Start();
+        if (!_noActivate) ForceForeground(Handle);
         _cursor = PointToClient(Cursor.Position);
         SyncFixedUi();
         UpdateHighlight();
@@ -179,6 +198,13 @@ internal sealed class CaptureOverlay : Form
     public void SetMode(CaptureMode mode)
     {
         _mode = mode;
+        if (mode == CaptureMode.FixedSize && _noActivate)
+        {
+            // 숫자 입력을 위해 이제부터는 포커스를 받을 수 있게
+            _noActivate = false;
+            SetNoActivate(Handle, false);
+            ForceForeground(Handle);
+        }
         _editZone = Zone.None;
         _mouseDown = false;
         _dragged = false;
@@ -355,7 +381,7 @@ internal sealed class CaptureOverlay : Form
             if (_mode == CaptureMode.FixedSize)
             {
                 ActiveControl = null;
-                Focus();
+                if (!_noActivate) Focus();
                 _editZone = ZoneAt(e.Location);
                 _editStartRect = _fixedRect;
                 _editStartMouse = e.Location;
