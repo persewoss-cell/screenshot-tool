@@ -15,34 +15,35 @@ internal sealed class AppController : ApplicationContext
     private readonly EventWaitHandle _showEvent;
     private readonly RegisteredWaitHandle _showWait;
     private readonly System.Windows.Forms.Timer _updateTimer;
+    private readonly bool _testMode;
 
     private CaptureOverlay _overlay;
     private Bitmap _frozen;
     private Rectangle _frozenVirtual;
     private bool _busy;
     private bool _settingsOpen;
-    private CaptureListForm _listForm;
     private UpdateForm _updateForm;
     private bool _checkingUpdate;
 
     public AppController(string[] args)
     {
+        _testMode = args.Contains("--test");
         _settings = SettingsStore.Load();
         SettingsStore.ApplyStartup(_settings.RunAtStartup);
+        CaptureOutput.CleanupOldHistory();
 
         _launcher = new LauncherForm();
         _ = _launcher.Handle; // 핸들을 먼저 만들어 UI 스레드 동기화 컨텍스트 준비
         _launcher.ModeClicked += OnLauncherMode;
         _launcher.CancelClicked += CancelAll;
-        _launcher.ListClicked += OpenList;
         _launcher.MenuClicked += ShowLauncherMenu;
         _launcher.CloseRequested += OnLauncherClose;
         _launcher.LocationChanged += (_, _) =>
         {
-            if (_launcher.Visible && _launcher.WindowState == FormWindowState.Normal)
+            if (_launcher.Visible)
             {
-                _settings.LauncherX = _launcher.Left;
-                _settings.LauncherY = _launcher.Top;
+                _settings.LauncherLeft = _launcher.Left;
+                _settings.LauncherTop = _launcher.Top;
             }
         };
 
@@ -56,10 +57,10 @@ internal sealed class AppController : ApplicationContext
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowLauncher(); };
 
         _hotkeys = new HotkeyManager();
-        _hotkeys.HotkeyPressed += OnHotkey;
+        _hotkeys.HotkeyPressed += StartCapture;
         var failed = _hotkeys.Apply(_settings);
         if (failed.Count > 0)
-            Balloon("단축키 등록 실패", "다른 프로그램에서 사용 중인 단축키가 있습니다:\n" + string.Join(", ", failed), ToolTipIcon.Warning);
+            Balloon("단축키 등록 실패", "다른 프로그램에서 사용 중인 단축키가 있습니다(30초마다 다시 시도):\n" + string.Join(", ", failed), ToolTipIcon.Warning);
 
         // 프로그램을 한 번 더 실행하면 실행창을 띄움
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
@@ -72,7 +73,7 @@ internal sealed class AppController : ApplicationContext
             _updateTimer.Interval = 6 * 60 * 60 * 1000; // 이후 6시간마다 확인
             await CheckUpdate(false);
         };
-        _updateTimer.Start();
+        if (!args.Contains("--no-update")) _updateTimer.Start();
 
         if (args.Contains("--updated"))
             _launcher.BeginInvoke(() => Balloon(AppInfo.Name, $"버전 {AppInfo.Version}(으)로 업데이트되었습니다."));
@@ -88,7 +89,7 @@ internal sealed class AppController : ApplicationContext
         var open = m.Items.Add("실행창 열기", null, (_, _) => ShowLauncher());
         open.Font = new Font(open.Font, FontStyle.Bold);
         m.Items.Add("직접지정 캡처", null, async (_, _) => { await Task.Delay(200); StartCapture(CaptureMode.Region); });
-        m.Items.Add("캡처목록", null, (_, _) => OpenList());
+        m.Items.Add("전체화면 캡처", null, async (_, _) => { await Task.Delay(300); StartCapture(CaptureMode.FullScreen); });
         m.Items.Add("저장 폴더 열기", null, (_, _) => OpenSaveFolder());
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("환경설정", null, (_, _) => OpenSettings());
@@ -102,8 +103,13 @@ internal sealed class AppController : ApplicationContext
     private void ShowLauncherMenu(Control anchor)
     {
         var m = new ContextMenuStrip();
-        var view = new ToolStripMenuItem("캡처 실행창 보기") { Checked = true };
-        view.Click += (_, _) => CancelAll();
+        var view = new ToolStripMenuItem("캡처 실행창 보기") { Checked = _settings.ShowLauncher };
+        view.Click += (_, _) =>
+        {
+            _settings.ShowLauncher = !_settings.ShowLauncher;
+            SettingsStore.Save(_settings);
+            if (!_settings.ShowLauncher && _launcher.Visible) _launcher.Hide();
+        };
         var copy = new ToolStripMenuItem("자동 복사") { Checked = _settings.CopyToClipboard };
         copy.Click += (_, _) => { _settings.CopyToClipboard = !_settings.CopyToClipboard; SettingsStore.Save(_settings); };
         var save = new ToolStripMenuItem("자동 저장") { Checked = _settings.AutoSave };
@@ -112,8 +118,9 @@ internal sealed class AppController : ApplicationContext
         m.Items.Add(copy);
         m.Items.Add(save);
         m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("저장 폴더 열기", null, (_, _) => { CancelAll(); OpenSaveFolder(); });
         m.Items.Add("환경설정", null, (_, _) => OpenSettings());
-        m.Items.Add("업데이트 확인", null, async (_, _) => await CheckUpdate(true));
+        m.Items.Add("업데이트 확인", null, async (_, _) => { CancelAll(); await CheckUpdate(true); });
         m.Items.Add("도움말", null, (_, _) => ShowHelp());
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("종료", null, (_, _) => ExitApp());
@@ -123,24 +130,23 @@ internal sealed class AppController : ApplicationContext
 
     // ───────────────────────── 실행창 ─────────────────────────
 
+    /// <summary>트레이 아이콘 클릭 / 프로그램 다시 실행: 실행창 열기.</summary>
     private async void ShowLauncher()
     {
         if (_busy) return;
         if (_overlay != null)
         {
             _launcher.Show();
-            NativeMethods.ForceForeground(_launcher.Handle);
             return;
         }
         if (_settings.OverlayOnLaunch)
         {
             if (_launcher.Visible) { _launcher.Hide(); await Task.Delay(60); }
-            else _launcher.PlaceAt(_settings.LauncherX, _settings.LauncherY);
-            StartOverlay(CaptureMode.Region, Size.Empty, withLauncher: true);
+            StartOverlay(CaptureMode.Region, withLauncher: true);
         }
         else
         {
-            if (!_launcher.Visible) _launcher.PlaceAt(_settings.LauncherX, _settings.LauncherY);
+            if (!_launcher.Visible) _launcher.PlaceAt(_settings.LauncherLeft, _settings.LauncherTop);
             _launcher.SetActiveMode(null);
             _launcher.Show();
             NativeMethods.ForceForeground(_launcher.Handle);
@@ -149,11 +155,7 @@ internal sealed class AppController : ApplicationContext
 
     private void HideLauncher()
     {
-        if (_launcher.Visible)
-        {
-            _launcher.Hide();
-            SettingsStore.Save(_settings);
-        }
+        if (_launcher.Visible) _launcher.Hide();
         _launcher.SetActiveMode(null);
     }
 
@@ -171,99 +173,80 @@ internal sealed class AppController : ApplicationContext
 
     // ───────────────────────── 캡처 ─────────────────────────
 
-    private async void OnLauncherMode(CaptureMode mode)
+    /// <summary>실행창 버튼.</summary>
+    private void OnLauncherMode(CaptureMode mode)
     {
         if (_busy) return;
         if (_overlay != null)
         {
-            // 오버레이가 이미 떠 있으면 같은 정지 화면에서 방식만 바꿈
-            switch (mode)
+            if (mode == CaptureMode.FullScreen)
             {
-                case CaptureMode.FullScreen:
-                {
-                    var mon = Screen.FromPoint(Cursor.Position).Bounds;
-                    mon.Offset(-_frozenVirtual.X, -_frozenVirtual.Y);
-                    OnRegionSelected(mon, CaptureMode.FullScreen);
-                    return;
-                }
-                case CaptureMode.FixedSize:
-                {
-                    var size = await AskFixedSize(_launcher);
-                    if (size == null || _overlay == null) return;
-                    _overlay.SetMode(mode, size.Value);
-                    break;
-                }
-                default:
-                    _overlay.SetMode(mode, Size.Empty);
-                    break;
+                OnRegionSelected(new Rectangle(Point.Empty, _frozenVirtual.Size), CaptureMode.FullScreen);
+                return;
             }
+            // 오버레이가 이미 떠 있으면 같은 정지 화면에서 방식만 바꿈
+            _overlay.SetMode(mode);
             _launcher.SetActiveMode(mode);
+            NativeMethods.ForceForeground(_overlay.Handle);
             return;
         }
-
-        Size fixedSize = Size.Empty;
-        if (mode == CaptureMode.FixedSize)
-        {
-            var size = await AskFixedSize(_launcher);
-            if (size == null) return;
-            fixedSize = size.Value;
-        }
-        HideLauncher();
-        await Task.Delay(80);
-        BeginCapture(mode, fixedSize);
+        StartCapture(mode);
     }
 
-    private void OnHotkey(CaptureMode mode) => StartCapture(mode);
-
+    /// <summary>단축키 / 메뉴 / 실행창 버튼에서 캡처 시작.</summary>
     private async void StartCapture(CaptureMode mode)
     {
+        Log.Info($"캡처 요청: {mode}");
         if (_busy || _settingsOpen) return;
         if (_overlay != null)
         {
             OnLauncherMode(mode);
             return;
         }
-        Size fixedSize = Size.Empty;
-        if (mode == CaptureMode.FixedSize)
-        {
-            var size = await AskFixedSize(null);
-            if (size == null) return;
-            fixedSize = size.Value;
-        }
         bool wasVisible = _launcher.Visible;
         HideLauncher();
         if (wasVisible) await Task.Delay(80);
-        BeginCapture(mode, fixedSize);
-    }
 
-    private void BeginCapture(CaptureMode mode, Size fixedSize)
-    {
         if (mode == CaptureMode.FullScreen)
         {
-            using var bmp = ScreenGrabber.Grab(Screen.FromPoint(Cursor.Position).Bounds);
+            // 확장 모니터까지 모두 한 장으로
+            using var bmp = ScreenGrabber.GrabVirtualScreen();
             Deliver(bmp);
             return;
         }
-        StartOverlay(mode, fixedSize, withLauncher: false);
+        StartOverlay(mode, withLauncher: _settings.ShowLauncher);
     }
 
-    private void StartOverlay(CaptureMode mode, Size fixedSize, bool withLauncher)
+    private void StartOverlay(CaptureMode mode, bool withLauncher)
     {
         CloseOverlay();
         _frozenVirtual = ScreenGrabber.VirtualScreen;
         _frozen = ScreenGrabber.Grab(_frozenVirtual);
-        _overlay = new CaptureOverlay(_frozen, _frozenVirtual, mode, fixedSize, _settings.GuideColorValue);
-        if (withLauncher) _overlay.KeepBelow = _launcher.Handle;
-        var overlay = _overlay;
-        _overlay.RegionSelected += r => OnRegionSelected(r, overlay.Mode);
-        _overlay.Cancelled += CancelAll;
-        _overlay.Show();
+        var fixedRect = new Rectangle(_settings.FixedX, _settings.FixedY, _settings.FixedW, _settings.FixedH);
+        var overlay = new CaptureOverlay(_frozen, _frozenVirtual, mode, fixedRect, _settings.GuideColorValue);
+        _overlay = overlay;
+        if (withLauncher)
+        {
+            if (!_launcher.Visible) _launcher.PlaceAt(_settings.LauncherLeft, _settings.LauncherTop);
+            overlay.KeepBelow = _launcher.Handle;
+        }
+        overlay.RegionSelected += r => OnRegionSelected(r, overlay.Mode);
+        overlay.Cancelled += CancelAll;
+        overlay.FixedRectChanged += r =>
+        {
+            _settings.FixedX = r.X; _settings.FixedY = r.Y;
+            _settings.FixedW = r.Width; _settings.FixedH = r.Height;
+        };
+        overlay.Show();
         if (withLauncher)
         {
             _launcher.SetActiveMode(mode);
             _launcher.Show();
-            NativeMethods.ForceForeground(_launcher.Handle);
         }
+        // 키보드(Esc, Enter, 방향키)는 오버레이가 받도록
+        NativeMethods.ForceForeground(overlay.Handle);
+        overlay.Activate();
+        Log.Info($"오버레이 표시: {mode}, 실행창={withLauncher}, 화면={_frozenVirtual}");
     }
 
     private void CloseOverlay()
@@ -272,13 +255,18 @@ internal sealed class AppController : ApplicationContext
         {
             var o = _overlay;
             _overlay = null;
+            var r = o.FixedScreenRect; // 크기지정 박스 위치/크기 기억
+            _settings.FixedX = r.X; _settings.FixedY = r.Y;
+            _settings.FixedW = r.Width; _settings.FixedH = r.Height;
+            SettingsStore.Save(_settings);
             o.KeepBelow = IntPtr.Zero;
             o.Hide();
             // 오버레이 자신의 마우스 이벤트 안에서 호출될 수 있으므로 닫기는 잠시 뒤에
             _launcher.BeginInvoke(() => { o.Close(); o.Dispose(); });
         }
-        _frozen?.Dispose();
+        var f = _frozen;
         _frozen = null;
+        if (f != null) _launcher.BeginInvoke(f.Dispose);
         _launcher.SetActiveMode(null);
     }
 
@@ -297,6 +285,7 @@ internal sealed class AppController : ApplicationContext
             }
             catch (Exception ex)
             {
+                Log.Error("스크롤 캡처 실패", ex);
                 Balloon("스크롤 캡처 실패", ex.Message, ToolTipIcon.Error);
             }
             finally
@@ -306,10 +295,19 @@ internal sealed class AppController : ApplicationContext
             return;
         }
 
-        using (var bmp = _frozen != null ? ScreenGrabber.Crop(_frozen, r) : null)
+        Bitmap bmp2 = null;
+        try
         {
-            CancelAll();
-            if (bmp != null) Deliver(bmp);
+            if (_frozen != null) bmp2 = ScreenGrabber.Crop(_frozen, r);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("이미지 자르기 실패", ex);
+        }
+        CancelAll();
+        if (bmp2 != null)
+        {
+            using (bmp2) Deliver(bmp2);
         }
     }
 
@@ -318,46 +316,6 @@ internal sealed class AppController : ApplicationContext
         if (bmp == null) return;
         var error = CaptureOutput.Deliver(bmp, _settings);
         if (error != null) Balloon(AppInfo.Name, error, ToolTipIcon.Warning);
-    }
-
-    /// <summary>크기지정 캡처 크기 고르기: 프리셋이 있으면 메뉴, 없으면 직접 입력.</summary>
-    private Task<Size?> AskFixedSize(Control anchor)
-    {
-        var tcs = new TaskCompletionSource<Size?>();
-        if (_settings.SizePresets.Count == 0)
-        {
-            tcs.SetResult(InputSize());
-            return tcs.Task;
-        }
-
-        var m = new ContextMenuStrip();
-        foreach (var p in _settings.SizePresets)
-        {
-            var preset = p;
-            m.Items.Add(p.ToString(), null, (_, _) => tcs.TrySetResult(new Size(preset.Width, preset.Height)));
-        }
-        m.Items.Add(new ToolStripSeparator());
-        m.Items.Add("직접 입력...", null, (_, _) => _launcher.BeginInvoke(() => tcs.TrySetResult(InputSize())));
-        m.Closed += (_, e) =>
-        {
-            if (e.CloseReason != ToolStripDropDownCloseReason.ItemClicked) tcs.TrySetResult(null);
-            _launcher.BeginInvoke(m.Dispose);
-        };
-        if (anchor != null && anchor.Visible)
-            m.Show(anchor, anchor.PointToClient(Cursor.Position));
-        else
-            m.Show(Cursor.Position);
-        return tcs.Task;
-    }
-
-    private Size? InputSize()
-    {
-        var last = new Size(_settings.LastFixedSize.Width, _settings.LastFixedSize.Height);
-        using var f = new SizeInputForm("캡처 크기 지정", last);
-        if (f.ShowDialog() != DialogResult.OK) return null;
-        _settings.LastFixedSize = new SizePreset { Width = f.Value.Width, Height = f.Value.Height };
-        SettingsStore.Save(_settings);
-        return f.Value;
     }
 
     // ───────────────────────── 창 열기 ─────────────────────────
@@ -377,27 +335,14 @@ internal sealed class AppController : ApplicationContext
                 SettingsStore.ApplyStartup(_settings.RunAtStartup);
                 var failed = _hotkeys.Apply(_settings);
                 if (failed.Count > 0)
-                    MessageBox.Show("다음 단축키는 다른 프로그램에서 사용 중이라 등록하지 못했습니다:\n\n" + string.Join("\n", failed),
-                        AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show("다음 단축키는 다른 프로그램에서 사용 중이라 등록하지 못했습니다:\n\n" + string.Join("\n", failed) +
+                                    "\n\n30초마다 다시 시도합니다.", AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
         finally
         {
             _settingsOpen = false;
         }
-    }
-
-    private void OpenList()
-    {
-        CancelAll();
-        if (_listForm == null || _listForm.IsDisposed)
-        {
-            _listForm = new CaptureListForm(() => _settings);
-            _listForm.FormClosed += (_, _) => _listForm = null;
-        }
-        _listForm.Show();
-        if (_listForm.WindowState == FormWindowState.Minimized) _listForm.WindowState = FormWindowState.Normal;
-        NativeMethods.ForceForeground(_listForm.Handle);
     }
 
     private void OpenSaveFolder()
@@ -419,7 +364,9 @@ internal sealed class AppController : ApplicationContext
             $"{AppInfo.Name}  버전 {AppInfo.Version}\n\n" +
             "■ 단축키\n" + (string.IsNullOrEmpty(keys) ? "  (없음)" : keys) + "\n\n" +
             "■ 캡처 화면에서\n" +
-            "  드래그 : 영역 선택\n  방향키 : 마우스 1픽셀 이동\n  Esc / 오른쪽 클릭 : 취소\n\n" +
+            "  드래그 : 영역 선택\n  방향키 : 1픽셀 이동\n  Esc / 오른쪽 클릭 : 취소\n\n" +
+            "■ 크기지정\n  빨간 박스를 드래그해 옮기고, 모서리를 끌어 크기 조절\n  숫자 상자로도 조절, Enter·더블클릭·[캡처]로 캡처\n  박스 위치와 크기는 기억됩니다.\n\n" +
+            "■ 전체화면 : 확장 모니터까지 모두 한 장으로 캡처\n\n" +
             "■ 스크롤 캡처\n  스크롤할 영역을 클릭하면 자동으로 내려가며 찍습니다.\n  Esc를 누르면 그때까지 찍은 만큼 저장합니다.\n\n" +
             "■ 트레이 아이콘(시계 옆)을 클릭하면 실행창이 열립니다.",
             AppInfo.Name + " 도움말", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -446,8 +393,9 @@ internal sealed class AppController : ApplicationContext
         {
             info = await Updater.CheckAsync();
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Error("업데이트 확인 실패", ex);
             if (manual) MessageBox.Show("업데이트를 확인하지 못했습니다.\n인터넷 연결을 확인해 주세요.", AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -478,6 +426,7 @@ internal sealed class AppController : ApplicationContext
 
     private void ExitApp()
     {
+        Log.Info("종료");
         try
         {
             CloseOverlay();

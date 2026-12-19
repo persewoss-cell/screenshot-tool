@@ -2,75 +2,28 @@ using System.Drawing.Imaging;
 
 namespace WinCapture;
 
-/// <summary>최근 캡처 목록. 캡처 이미지를 %LocalAppData%\WinCapture\history 에 보관합니다.</summary>
-internal static class HistoryStore
-{
-    public const int MaxItems = 10;
-    public static event Action Changed;
-
-    public static string Folder =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinCapture", "history");
-
-    public static List<string> List()
-    {
-        try
-        {
-            if (!Directory.Exists(Folder)) return new List<string>();
-            return Directory.GetFiles(Folder, "*.png").OrderByDescending(f => Path.GetFileName(f)).ToList();
-        }
-        catch { return new List<string>(); }
-    }
-
-    /// <summary>목록에 추가합니다. 최근 MaxItems개만 남기고 오래된 이미지는 자동으로 지웁니다.</summary>
-    public static void Add(Bitmap bmp)
-    {
-        try
-        {
-            Directory.CreateDirectory(Folder);
-            string name = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png";
-            bmp.Save(Path.Combine(Folder, name), ImageFormat.Png);
-            foreach (var old in List().Skip(MaxItems))
-            {
-                try { File.Delete(old); } catch { }
-            }
-            Changed?.Invoke();
-        }
-        catch { }
-    }
-
-    public static void Delete(IEnumerable<string> files)
-    {
-        foreach (var f in files) { try { File.Delete(f); } catch { } }
-        Changed?.Invoke();
-    }
-
-    public static void Clear() => Delete(List());
-
-    public static string DisplayName(string file)
-    {
-        var n = Path.GetFileNameWithoutExtension(file);
-        if (DateTime.TryParseExact(n, "yyyyMMdd_HHmmss_fff", null, System.Globalization.DateTimeStyles.None, out var dt))
-            return dt.ToString("MM-dd HH:mm:ss");
-        return n;
-    }
-}
-
-/// <summary>캡처 결과 처리: 클립보드 복사, 자동 저장, 캡처목록 추가.</summary>
+/// <summary>캡처 결과 처리: 클립보드 복사, 자동 저장.</summary>
 internal static class CaptureOutput
 {
+    /// <summary>처리 중 문제가 있으면 안내 문구를, 없으면 null을 돌려줍니다.</summary>
     public static string Deliver(Bitmap bmp, AppSettings s)
     {
         string error = null;
-        if (s.CopyToClipboard)
-        {
-            if (!CopyToClipboard(bmp)) error = "클립보드에 복사하지 못했습니다.";
-        }
+        if (s.CopyToClipboard && !CopyToClipboard(bmp))
+            error = "클립보드에 복사하지 못했습니다.";
         if (s.AutoSave)
         {
-            try { SaveToFolder(bmp, s, s.SaveFolder); }
-            catch (Exception ex) { error = "자동 저장에 실패했습니다.\n" + ex.Message; }
+            try
+            {
+                var path = SaveToFolder(bmp, s, s.SaveFolder);
+                Log.Info($"저장: {path} ({bmp.Width}x{bmp.Height})");
+            }
+            catch (Exception ex)
+            {
+                Log.Error("자동 저장 실패", ex);
+                error = "자동 저장에 실패했습니다.\n" + ex.Message;
+            }
         }
-        HistoryStore.Add(bmp);
         return error;
     }
 
@@ -82,10 +35,14 @@ internal static class CaptureOutput
         {
             try
             {
-                Clipboard.SetImage(rgb);
+                Clipboard.SetDataObject(new DataObject(DataFormats.Bitmap, rgb), true, 3, 100);
                 return true;
             }
-            catch { Thread.Sleep(80); }
+            catch (Exception ex)
+            {
+                if (i == 4) Log.Error("클립보드 복사 실패", ex);
+                Thread.Sleep(80);
+            }
         }
         return false;
     }
@@ -140,5 +97,45 @@ internal static class CaptureOutput
         {
             img.Save(path, ImageFormat.Png);
         }
+    }
+
+    /// <summary>이전 버전의 캡처목록 보관 폴더를 지웁니다.</summary>
+    public static void CleanupOldHistory()
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinCapture", "history");
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+        catch { }
+    }
+}
+
+/// <summary>문제 확인용 기록 (%LocalAppData%\WinCapture\log.txt, 최대 약 200KB).</summary>
+internal static class Log
+{
+    private static readonly object Gate = new();
+
+    public static string FilePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinCapture", "log.txt");
+
+    public static void Info(string msg) => Write("INFO", msg);
+
+    public static void Error(string msg, Exception ex = null) =>
+        Write("ERROR", ex == null ? msg : $"{msg}: {ex}");
+
+    private static void Write(string level, string msg)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+                var fi = new FileInfo(FilePath);
+                if (fi.Exists && fi.Length > 200_000) fi.Delete();
+                File.AppendAllText(FilePath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level}] {msg}{Environment.NewLine}");
+            }
+        }
+        catch { }
     }
 }

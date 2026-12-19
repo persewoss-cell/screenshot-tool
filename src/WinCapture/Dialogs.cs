@@ -38,32 +38,6 @@ internal class DialogBase : Form
         MessageBox.Show(owner, text, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
 }
 
-/// <summary>가로 x 세로 크기 입력.</summary>
-internal sealed class SizeInputForm : DialogBase
-{
-    private readonly NumericUpDown _w, _h;
-    public Size Value => new((int)_w.Value, (int)_h.Value);
-
-    public SizeInputForm(string title, Size initial)
-    {
-        SuspendLayout();
-        Text = title;
-        ClientSize = new Size(260, 130);
-        Add(this, new Label { Text = "가로", AutoSize = true }, 20, 24);
-        _w = Add(this, new NumericUpDown { Minimum = 1, Maximum = 20000, Value = Math.Clamp(initial.Width, 1, 20000) }, 60, 20, 70);
-        Add(this, new Label { Text = "x", AutoSize = true }, 138, 24);
-        Add(this, new Label { Text = "세로", AutoSize = true }, 20, 56);
-        _h = Add(this, new NumericUpDown { Minimum = 1, Maximum = 20000, Value = Math.Clamp(initial.Height, 1, 20000) }, 60, 52, 70);
-        Add(this, new Label { Text = "픽셀", AutoSize = true, ForeColor = Color.Gray }, 138, 56);
-        var ok = Add(this, MakeButton("확인", DialogResult.OK), 80, 92, 80, 28);
-        var cancel = Add(this, MakeButton("취소", DialogResult.Cancel), 166, 92, 80, 28);
-        AcceptButton = ok;
-        CancelButton = cancel;
-        ResumeLayout(false);
-        PerformLayout();
-    }
-}
-
 /// <summary>파일명 규칙 설정.</summary>
 internal sealed class FileNameForm : DialogBase
 {

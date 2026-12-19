@@ -10,7 +10,7 @@ internal sealed class SettingsForm : DialogBase
     private readonly Panel[] _pages;
 
     // 일반
-    private CheckBox _chkOverlay, _chkStartup, _chkTray, _chkClipboard;
+    private CheckBox _chkOverlay, _chkShowLauncher, _chkStartup, _chkTray, _chkClipboard;
     private ComboBox _cmbGuide;
     // 고급
     private ComboBox _cmbFormat;
@@ -19,15 +19,11 @@ internal sealed class SettingsForm : DialogBase
     private CheckBox _chkAutoSave;
     private TextBox _txtFolder;
     private Button _btnFolder;
-    private ListView _lvPresets;
-    private Button _btnPresetAdd, _btnPresetDel, _btnPresetEdit;
     private string _filePrefix, _fileFormat;
     // 단축키
     private CheckBox _chkPrt;
     private ComboBox _cmbPrtMode;
     private readonly List<(HotkeyItem item, CheckBox en, CheckBox win, CheckBox ctrl, CheckBox shift, CheckBox alt, ComboBox key)> _hkRows = new();
-    // 캡처목록
-    private CheckBox _chkConfirmClear, _chkNotifySaveAll, _chkConfirmDelete;
 
     private static readonly Keys[] HotkeyKeys = BuildKeys();
 
@@ -45,7 +41,7 @@ internal sealed class SettingsForm : DialogBase
         _s = current.Clone();
         SuspendLayout();
         Text = "환경설정";
-        ClientSize = new Size(580, 520);
+        ClientSize = new Size(580, 470);
         BackColor = Color.FromArgb(250, 250, 250);
 
         _nav = Add(this, new ListBox
@@ -54,44 +50,47 @@ internal sealed class SettingsForm : DialogBase
             ItemHeight = 30,
             BorderStyle = BorderStyle.FixedSingle,
             IntegralHeight = false,
-        }, 12, 12, 124, 452);
-        _nav.Items.AddRange(new object[] { "일반 설정", "고급 설정", "단축키 설정", "캡처목록 설정" });
+        }, 12, 12, 124, 402);
+        _nav.Items.AddRange(new object[] { "일반 설정", "고급 설정", "단축키 설정" });
         _nav.DrawItem += DrawNavItem;
 
-        _pages = new Panel[4];
-        for (int i = 0; i < 4; i++)
+        _pages = new Panel[3];
+        for (int i = 0; i < _pages.Length; i++)
         {
-            _pages[i] = Add(this, new Panel { Visible = i == 0, BackColor = BackColor }, 148, 12, 420, 452);
+            _pages[i] = Add(this, new Panel { Visible = i == 0, BackColor = BackColor }, 148, 12, 420, 402);
         }
         BuildGeneral(_pages[0]);
         BuildAdvanced(_pages[1]);
         BuildHotkeys(_pages[2]);
-        BuildList(_pages[3]);
         _nav.SelectedIndexChanged += (_, _) =>
         {
             for (int i = 0; i < _pages.Length; i++) _pages[i].Visible = i == _nav.SelectedIndex;
         };
         _nav.SelectedIndex = 0;
 
-        var reset = Add(this, MakeButton("기본값으로"), 12, 478, 124, 30);
+        var reset = Add(this, MakeButton("기본값으로"), 12, 428, 124, 30);
         reset.Click += (_, _) =>
         {
             if (MessageBox.Show(this, "모든 설정을 기본값으로 되돌릴까요?\n(확인을 눌러야 저장됩니다)", AppInfo.Name,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
-                var keepPos = (_s.LauncherX, _s.LauncherY);
-                _s = new AppSettings { LauncherX = keepPos.LauncherX, LauncherY = keepPos.LauncherY };
+                var old = _s;
+                _s = new AppSettings
+                {
+                    LauncherLeft = old.LauncherLeft, LauncherTop = old.LauncherTop,
+                    FixedX = old.FixedX, FixedY = old.FixedY, FixedW = old.FixedW, FixedH = old.FixedH,
+                };
                 _s.Normalize();
                 LoadValues();
             }
         };
-        var ok = Add(this, MakeButton("확인"), 378, 478, 90, 30);
+        var ok = Add(this, MakeButton("확인"), 378, 428, 90, 30);
         ok.BackColor = Color.FromArgb(0, 103, 192);
         ok.ForeColor = Color.White;
         ok.FlatStyle = FlatStyle.Flat;
         ok.FlatAppearance.BorderSize = 0;
         ok.Click += (_, _) => OnOk();
-        var cancel = Add(this, MakeButton("취소", DialogResult.Cancel), 478, 478, 90, 30);
+        var cancel = Add(this, MakeButton("취소", DialogResult.Cancel), 478, 428, 90, 30);
         CancelButton = cancel;
 
         ResumeLayout(false);
@@ -105,7 +104,7 @@ internal sealed class SettingsForm : DialogBase
         bool sel = (e.State & DrawItemState.Selected) != 0;
         using (var b = new SolidBrush(sel ? Color.FromArgb(225, 238, 252) : Color.White))
             e.Graphics.FillRectangle(b, e.Bounds);
-        var icon = e.Index switch { 0 => ToolIcon.Region, 1 => ToolIcon.Menu, 2 => ToolIcon.FullScreen, _ => ToolIcon.List };
+        var icon = e.Index switch { 0 => ToolIcon.Region, 1 => ToolIcon.Menu, _ => ToolIcon.FullScreen };
         float sz = e.Bounds.Height * 0.55f;
         IconPainter.Draw(e.Graphics, icon, new RectangleF(e.Bounds.X + 8, e.Bounds.Y + (e.Bounds.Height - sz) / 2, sz, sz), Color.FromArgb(50, 50, 50));
         var tr = new Rectangle(e.Bounds.X + (int)(sz + 16), e.Bounds.Y, e.Bounds.Width, e.Bounds.Height);
@@ -128,16 +127,17 @@ internal sealed class SettingsForm : DialogBase
     {
         Header(p, "기본 설정", 4);
         _chkOverlay = Check(p, "실행창을 열 때 화면 오버레이 표시", 6, 28);
-        _chkStartup = Check(p, "Windows 시작 시 자동 실행", 6, 52);
-        _chkTray = Check(p, "종료버튼 클릭 시 트레이로 최소화", 6, 76);
-        Line(p, 106);
-        Header(p, "캡처 설정", 116);
-        _chkClipboard = Check(p, "캡처한 내용을 항상 클립보드에 복사", 6, 140);
-        Add(p, new Label { Text = "캡처 후 결과창은 띄우지 않습니다.", AutoSize = true, ForeColor = Color.Gray }, 24, 164);
-        Line(p, 192);
-        Header(p, "가이드라인 설정", 202);
-        Add(p, new Label { Text = "표시선 색:", AutoSize = true }, 6, 232);
-        _cmbGuide = Add(p, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 20 }, 80, 228, 130);
+        _chkShowLauncher = Check(p, "단축키로 캡처할 때 실행창 같이 보기", 6, 52);
+        _chkStartup = Check(p, "Windows 시작 시 자동 실행", 6, 76);
+        _chkTray = Check(p, "종료버튼 클릭 시 트레이로 최소화", 6, 100);
+        Line(p, 130);
+        Header(p, "캡처 설정", 140);
+        _chkClipboard = Check(p, "캡처한 내용을 항상 클립보드에 복사", 6, 164);
+        Add(p, new Label { Text = "캡처 후 결과창은 띄우지 않습니다.", AutoSize = true, ForeColor = Color.Gray }, 24, 188);
+        Line(p, 216);
+        Header(p, "가이드라인 설정", 226);
+        Add(p, new Label { Text = "표시선 색:", AutoSize = true }, 6, 256);
+        _cmbGuide = Add(p, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 20 }, 80, 252, 130);
         foreach (var (n, _) in AppSettings.GuideColors) _cmbGuide.Items.Add(n);
         _cmbGuide.DrawItem += (_, e) =>
         {
@@ -194,52 +194,6 @@ internal sealed class SettingsForm : DialogBase
             if (dlg.ShowDialog(this) == DialogResult.OK) _txtFolder.Text = dlg.SelectedPath;
         };
 
-        Line(p, 204);
-        Header(p, "크기지정 캡처 프리셋 설정", 214);
-        Add(p, new Label { Text = "자주 사용할 크기지정 캡처 사이즈를 미리 등록할 수 있습니다. (최대 6개)", AutoSize = true }, 0, 238);
-        _lvPresets = Add(p, new ListView
-        {
-            View = View.Details,
-            FullRowSelect = true,
-            GridLines = true,
-            HeaderStyle = ColumnHeaderStyle.Nonclickable,
-            MultiSelect = false,
-            HideSelection = false,
-        }, 0, 262, 204, 150);
-        _lvPresets.Columns.Add("가로", 98);
-        _lvPresets.Columns.Add("세로", 98);
-        _lvPresets.SelectedIndexChanged += (_, _) => UpdatePresetButtons();
-        _btnPresetAdd = Add(p, MakeButton("추가"), 214, 262, 64, 28);
-        _btnPresetDel = Add(p, MakeButton("삭제"), 282, 262, 64, 28);
-        _btnPresetEdit = Add(p, MakeButton("변경"), 350, 262, 64, 28);
-        _btnPresetAdd.Click += (_, _) =>
-        {
-            using var f = new SizeInputForm("크기 추가", new Size(800, 600));
-            if (f.ShowDialog(this) == DialogResult.OK)
-            {
-                _s.SizePresets.Add(new SizePreset { Width = f.Value.Width, Height = f.Value.Height });
-                FillPresets();
-            }
-        };
-        _btnPresetDel.Click += (_, _) =>
-        {
-            if (_lvPresets.SelectedIndices.Count == 0) return;
-            _s.SizePresets.RemoveAt(_lvPresets.SelectedIndices[0]);
-            FillPresets();
-        };
-        _btnPresetEdit.Click += (_, _) =>
-        {
-            if (_lvPresets.SelectedIndices.Count == 0) return;
-            int i = _lvPresets.SelectedIndices[0];
-            var cur = _s.SizePresets[i];
-            using var f = new SizeInputForm("크기 변경", new Size(cur.Width, cur.Height));
-            if (f.ShowDialog(this) == DialogResult.OK)
-            {
-                _s.SizePresets[i] = new SizePreset { Width = f.Value.Width, Height = f.Value.Height };
-                FillPresets();
-            }
-        };
-        _lvPresets.DoubleClick += (_, _) => _btnPresetEdit.PerformClick();
     }
 
     private void BuildHotkeys(Panel p)
@@ -247,7 +201,7 @@ internal sealed class SettingsForm : DialogBase
         Header(p, "Print Screen 키 사용", 4);
         _chkPrt = Check(p, "PrintScreen 키를", 6, 32);
         _cmbPrtMode = Add(p, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 128, 29, 130);
-        foreach (CaptureMode m in Enum.GetValues<CaptureMode>()) _cmbPrtMode.Items.Add(CaptureModeNames.GetLong(m));
+        foreach (var m in CaptureModes.Used) _cmbPrtMode.Items.Add(CaptureModeNames.GetLong(m));
         Add(p, new Label { Text = "기능으로 사용", AutoSize = true }, 266, 33);
         _chkPrt.CheckedChanged += (_, _) => _cmbPrtMode.Enabled = _chkPrt.Checked;
 
@@ -256,7 +210,7 @@ internal sealed class SettingsForm : DialogBase
         Add(p, new Label { Text = "캡처 옵션별로 단축키를 지정하거나 끌 수 있습니다.", AutoSize = true }, 0, 98);
 
         int y = 126;
-        foreach (var mode in Enum.GetValues<CaptureMode>())
+        foreach (var mode in CaptureModes.Used)
         {
             var en = Check(p, CaptureModeNames.Get(mode), 6, y);
             var win = Check(p, "윈도 키", 98, y);
@@ -279,20 +233,12 @@ internal sealed class SettingsForm : DialogBase
         }, 0, y + 14);
     }
 
-    private void BuildList(Panel p)
-    {
-        Header(p, "최근 캡처 목록", 4);
-        _chkConfirmClear = Check(p, "목록 비우기 시 알림창 띄우기", 6, 28);
-        _chkNotifySaveAll = Check(p, "목록 이미지 모두 저장 완료 안내창 띄우기", 6, 52);
-        _chkConfirmDelete = Check(p, "목록 이미지 삭제 시 알림창 띄우기", 6, 76);
-        Add(p, new Label { Text = $"캡처목록은 최근 {HistoryStore.MaxItems}개까지 보관되고, 오래된 이미지는 자동으로 지워집니다.", AutoSize = true, ForeColor = Color.Gray }, 6, 110);
-    }
-
     // ───────────── 값 불러오기 / 저장 ─────────────
 
     private void LoadValues()
     {
         _chkOverlay.Checked = _s.OverlayOnLaunch;
+        _chkShowLauncher.Checked = _s.ShowLauncher;
         _chkStartup.Checked = _s.RunAtStartup;
         _chkTray.Checked = _s.CloseToTray;
         _chkClipboard.Checked = _s.CopyToClipboard;
@@ -307,10 +253,9 @@ internal sealed class SettingsForm : DialogBase
         _chkAutoSave.Checked = _s.AutoSave;
         _txtFolder.Text = _s.SaveFolder;
         _txtFolder.Enabled = _btnFolder.Enabled = _s.AutoSave;
-        FillPresets();
 
         _chkPrt.Checked = _s.PrintScreenEnabled;
-        _cmbPrtMode.SelectedIndex = (int)_s.PrintScreenMode;
+        _cmbPrtMode.SelectedIndex = Math.Max(0, Array.IndexOf(CaptureModes.Used, _s.PrintScreenMode));
         _cmbPrtMode.Enabled = _s.PrintScreenEnabled;
         foreach (var row in _hkRows)
         {
@@ -323,10 +268,6 @@ internal sealed class SettingsForm : DialogBase
             row.key.SelectedIndex = Math.Max(0, Array.IndexOf(HotkeyKeys, h.Key));
             row.win.Enabled = row.ctrl.Enabled = row.shift.Enabled = row.alt.Enabled = row.key.Enabled = h.Enabled;
         }
-
-        _chkConfirmClear.Checked = _s.ConfirmClearList;
-        _chkNotifySaveAll.Checked = _s.NotifySaveAll;
-        _chkConfirmDelete.Checked = _s.ConfirmDeleteList;
     }
 
     private void UpdateFilePreview()
@@ -334,22 +275,6 @@ internal sealed class SettingsForm : DialogBase
         if (_lblFilePreview == null) return;
         var tmp = new AppSettings { FilePrefix = _filePrefix, FileDateFormat = _fileFormat, ImageFormat = _cmbFormat.Text };
         _lblFilePreview.Text = "예) " + CaptureOutput.MakeFileName(tmp, DateTime.Now) + CaptureOutput.Extension(tmp);
-    }
-
-    private void FillPresets()
-    {
-        _lvPresets.Items.Clear();
-        foreach (var p in _s.SizePresets)
-            _lvPresets.Items.Add(new ListViewItem(new[] { p.Width.ToString(), p.Height.ToString() }));
-        UpdatePresetButtons();
-    }
-
-    private void UpdatePresetButtons()
-    {
-        bool sel = _lvPresets.SelectedIndices.Count > 0;
-        _btnPresetAdd.Enabled = _s.SizePresets.Count < 6;
-        _btnPresetDel.Enabled = sel;
-        _btnPresetEdit.Enabled = sel;
     }
 
     private void OnOk()
@@ -390,6 +315,7 @@ internal sealed class SettingsForm : DialogBase
         }
 
         _s.OverlayOnLaunch = _chkOverlay.Checked;
+        _s.ShowLauncher = _chkShowLauncher.Checked;
         _s.RunAtStartup = _chkStartup.Checked;
         _s.CloseToTray = _chkTray.Checked;
         _s.CopyToClipboard = _chkClipboard.Checked;
@@ -401,11 +327,8 @@ internal sealed class SettingsForm : DialogBase
         _s.AutoSave = _chkAutoSave.Checked;
         _s.SaveFolder = _txtFolder.Text;
         _s.PrintScreenEnabled = _chkPrt.Checked;
-        _s.PrintScreenMode = (CaptureMode)Math.Max(0, _cmbPrtMode.SelectedIndex);
+        _s.PrintScreenMode = CaptureModes.Used[Math.Max(0, _cmbPrtMode.SelectedIndex)];
         _s.Hotkeys = hotkeys;
-        _s.ConfirmClearList = _chkConfirmClear.Checked;
-        _s.NotifySaveAll = _chkNotifySaveAll.Checked;
-        _s.ConfirmDeleteList = _chkConfirmDelete.Checked;
         _s.Normalize();
 
         Result = _s;

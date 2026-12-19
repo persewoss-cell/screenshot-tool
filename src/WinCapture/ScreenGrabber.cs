@@ -17,6 +17,7 @@ internal static class ScreenGrabber
         return bmp;
     }
 
+    /// <summary>모든 모니터(확장 화면 포함)를 한 장으로.</summary>
     public static Bitmap GrabVirtualScreen() => Grab(VirtualScreen);
 
     public static Bitmap Crop(Bitmap source, Rectangle rect)

@@ -13,6 +13,8 @@ internal sealed class CaptureOverlay : Form
 {
     public event Action<Rectangle> RegionSelected;
     public event Action Cancelled;
+    /// <summary>크기지정 박스가 바뀌었을 때 (화면 좌표).</summary>
+    public event Action<Rectangle> FixedRectChanged;
 
     /// <summary>오버레이가 항상 이 창 바로 아래에 있도록 합니다 (실행창을 위에 띄우기 위해).</summary>
     public IntPtr KeepBelow { get; set; }
@@ -30,7 +32,6 @@ internal sealed class CaptureOverlay : Form
 
     private IntPtr _dcBright, _dcDim, _hBright, _hDim, _oldBright, _oldDim;
     private CaptureMode _mode;
-    private Size _fixedSize;
     private Point _cursor = new(-100, -100);
     private Point _dragStart;
     private bool _mouseDown;
@@ -38,12 +39,21 @@ internal sealed class CaptureOverlay : Form
     private Rectangle _highlight = Rectangle.Empty;
     private bool _finished;
 
-    public CaptureOverlay(Bitmap screen, Rectangle virtualScreen, CaptureMode mode, Size fixedSize, Color guide)
+    // 크기지정 편집 상태
+    private enum Zone { None, Move, N, S, E, W, NE, NW, SE, SW }
+    private Rectangle _fixedRect;
+    private Zone _editZone = Zone.None;
+    private Rectangle _editStartRect;
+    private Point _editStartMouse;
+    private readonly Panel _sizePanel;
+    private readonly NumericUpDown _numW, _numH;
+    private bool _syncingNumbers;
+
+    public CaptureOverlay(Bitmap screen, Rectangle virtualScreen, CaptureMode mode, Rectangle fixedScreenRect, Color guide)
     {
         _screen = screen;
         _virtual = virtualScreen;
         _mode = mode;
-        _fixedSize = fixedSize;
         _guide = guide;
         _finder = new WindowFinder();
 
@@ -60,7 +70,54 @@ internal sealed class CaptureOverlay : Form
         Bounds = _virtual;
 
         PrepareDCs();
+
+        // 크기지정 박스 초기값: 마지막 위치/크기, 처음이면 커서가 있는 화면 가운데
+        var client = new Rectangle(Point.Empty, _virtual.Size);
+        if (fixedScreenRect.Width >= 10 && fixedScreenRect.Height >= 10 && fixedScreenRect.X != int.MinValue)
+        {
+            _fixedRect = fixedScreenRect;
+            _fixedRect.Offset(-_virtual.X, -_virtual.Y);
+        }
+        else
+        {
+            var mon = Screen.FromPoint(Cursor.Position).Bounds;
+            mon.Offset(-_virtual.X, -_virtual.Y);
+            int w = Math.Min(Math.Max(10, fixedScreenRect.Width), mon.Width);
+            int h = Math.Min(Math.Max(10, fixedScreenRect.Height), mon.Height);
+            _fixedRect = new Rectangle(mon.X + (mon.Width - w) / 2, mon.Y + (mon.Height - h) / 2, w, h);
+        }
+        _fixedRect = ClampRect(_fixedRect, client);
+
+        // 숫자 입력 + [캡처] 버튼 패널
+        float k = DeviceDpi / 96f;
+        int S(int v) => (int)Math.Round(v * k);
+        var font = new Font("Malgun Gothic", 9f);
+        _sizePanel = new Panel { BackColor = Color.FromArgb(32, 32, 32), Size = new Size(S(292), S(36)), Visible = false, Cursor = Cursors.Default };
+        Label L(string t, int x) => new Label { Text = t, ForeColor = Color.White, AutoSize = true, Font = font, Location = new Point(S(x), S(10)) };
+        _numW = new NumericUpDown { Minimum = 10, Maximum = 20000, Font = font, Location = new Point(S(36), S(6)), Width = S(66), TextAlign = HorizontalAlignment.Right };
+        _numH = new NumericUpDown { Minimum = 10, Maximum = 20000, Font = font, Location = new Point(S(140), S(6)), Width = S(66), TextAlign = HorizontalAlignment.Right };
+        var btn = new Button
+        {
+            Text = "캡처",
+            Font = font,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(0, 103, 192),
+            ForeColor = Color.White,
+            Location = new Point(S(218), S(5)),
+            Size = new Size(S(66), S(26)),
+            Cursor = Cursors.Hand,
+        };
+        btn.FlatAppearance.BorderSize = 0;
+        btn.Click += (_, _) => CaptureFixed();
+        _sizePanel.Controls.AddRange(new Control[] { L("가로", 6), _numW, L("세로", 110), _numH, btn });
+        _numW.ValueChanged += (_, _) => OnNumbersChanged();
+        _numH.ValueChanged += (_, _) => OnNumbersChanged();
+        Controls.Add(_sizePanel);
+        SyncFixedUi();
     }
+
+    /// <summary>현재 크기지정 박스 (화면 좌표).</summary>
+    public Rectangle FixedScreenRect => new(_fixedRect.X + _virtual.X, _fixedRect.Y + _virtual.Y, _fixedRect.Width, _fixedRect.Height);
 
     protected override CreateParams CreateParams
     {
@@ -114,19 +171,137 @@ internal sealed class CaptureOverlay : Form
         base.OnShown(e);
         if (KeepBelow == IntPtr.Zero) ForceForeground(Handle);
         _cursor = PointToClient(Cursor.Position);
+        SyncFixedUi();
         UpdateHighlight();
         Invalidate();
     }
 
-    public void SetMode(CaptureMode mode, Size fixedSize)
+    public void SetMode(CaptureMode mode)
     {
         _mode = mode;
-        _fixedSize = fixedSize;
+        _editZone = Zone.None;
         _mouseDown = false;
         _dragged = false;
         _cursor = PointToClient(Cursor.Position);
+        SyncFixedUi();
         UpdateHighlight();
         Invalidate();
+    }
+
+    // ───────────────────────── 크기지정 박스 ─────────────────────────
+
+    private static Rectangle ClampRect(Rectangle r, Rectangle bounds)
+    {
+        int w = Math.Clamp(r.Width, 10, bounds.Width);
+        int h = Math.Clamp(r.Height, 10, bounds.Height);
+        int x = Math.Clamp(r.X, bounds.Left, bounds.Right - w);
+        int y = Math.Clamp(r.Y, bounds.Top, bounds.Bottom - h);
+        return new Rectangle(x, y, w, h);
+    }
+
+    private void SyncFixedUi()
+    {
+        if (_sizePanel == null) return;
+        bool show = _mode == CaptureMode.FixedSize;
+        _syncingNumbers = true;
+        _numW.Value = Math.Clamp(_fixedRect.Width, 10, 20000);
+        _numH.Value = Math.Clamp(_fixedRect.Height, 10, 20000);
+        _syncingNumbers = false;
+
+        // 패널은 박스 아래 오른쪽 → 안 되면 위 → 안 되면 박스 안쪽
+        var mon = MonitorClientBounds(new Point(_fixedRect.Right - 1, _fixedRect.Bottom - 1));
+        var p = new Point(_fixedRect.Right - _sizePanel.Width, _fixedRect.Bottom + 6);
+        if (p.Y + _sizePanel.Height > mon.Bottom) p.Y = _fixedRect.Top - _sizePanel.Height - 6;
+        if (p.Y < mon.Top) p.Y = _fixedRect.Bottom - _sizePanel.Height - 6;
+        p.X = Math.Clamp(p.X, mon.Left, Math.Max(mon.Left, mon.Right - _sizePanel.Width));
+        _sizePanel.Location = p;
+        _sizePanel.Visible = show;
+    }
+
+    private void OnNumbersChanged()
+    {
+        if (_syncingNumbers) return;
+        var r = new Rectangle(_fixedRect.Location, new Size((int)_numW.Value, (int)_numH.Value));
+        SetFixedRect(r, fromNumbers: true);
+    }
+
+    private void SetFixedRect(Rectangle r, bool fromNumbers = false)
+    {
+        r = ClampRect(r, ClientRectangle);
+        if (r == _fixedRect) return;
+        _fixedRect = r;
+        if (fromNumbers)
+        {
+            // 입력 중인 숫자 상자는 건드리지 않고 위치만 맞춤
+            var keep = _syncingNumbers;
+            _syncingNumbers = true;
+            SyncFixedUi();
+            _syncingNumbers = keep;
+        }
+        else SyncFixedUi();
+        UpdateHighlight();
+        Invalidate();
+        FixedRectChanged?.Invoke(FixedScreenRect);
+    }
+
+    private void CaptureFixed()
+    {
+        // 숫자 상자에 입력 중인 값을 먼저 반영
+        _ = _numW.Value;
+        _ = _numH.Value;
+        Finish(_fixedRect);
+    }
+
+    private Zone ZoneAt(Point p)
+    {
+        var r = _fixedRect;
+        int g = Math.Max(6, (int)(7 * DeviceDpi / 96f));
+        bool inX = p.X >= r.Left - g && p.X <= r.Right + g;
+        bool inY = p.Y >= r.Top - g && p.Y <= r.Bottom + g;
+        if (!inX || !inY) return Zone.None;
+        bool l = Math.Abs(p.X - r.Left) <= g, rt = Math.Abs(p.X - r.Right) <= g;
+        bool t = Math.Abs(p.Y - r.Top) <= g, b = Math.Abs(p.Y - r.Bottom) <= g;
+        if (t && l) return Zone.NW;
+        if (t && rt) return Zone.NE;
+        if (b && l) return Zone.SW;
+        if (b && rt) return Zone.SE;
+        if (t) return Zone.N;
+        if (b) return Zone.S;
+        if (l) return Zone.W;
+        if (rt) return Zone.E;
+        return r.Contains(p) ? Zone.Move : Zone.None;
+    }
+
+    private static Cursor CursorFor(Zone z) => z switch
+    {
+        Zone.Move => Cursors.SizeAll,
+        Zone.N or Zone.S => Cursors.SizeNS,
+        Zone.E or Zone.W => Cursors.SizeWE,
+        Zone.NW or Zone.SE => Cursors.SizeNWSE,
+        Zone.NE or Zone.SW => Cursors.SizeNESW,
+        _ => Cursors.Cross,
+    };
+
+    private Rectangle ResizeFrom(Rectangle r, Zone z, int dx, int dy)
+    {
+        int l = r.Left, t = r.Top, rt = r.Right, b = r.Bottom;
+        switch (z)
+        {
+            case Zone.Move: return ClampRect(new Rectangle(l + dx, t + dy, r.Width, r.Height), ClientRectangle);
+            case Zone.N: t += dy; break;
+            case Zone.S: b += dy; break;
+            case Zone.W: l += dx; break;
+            case Zone.E: rt += dx; break;
+            case Zone.NW: l += dx; t += dy; break;
+            case Zone.NE: rt += dx; t += dy; break;
+            case Zone.SW: l += dx; b += dy; break;
+            case Zone.SE: rt += dx; b += dy; break;
+        }
+        if (rt - l < 10) { if (z is Zone.W or Zone.NW or Zone.SW) l = rt - 10; else rt = l + 10; }
+        if (b - t < 10) { if (z is Zone.N or Zone.NW or Zone.NE) t = b - 10; else b = t + 10; }
+        var c = ClientRectangle;
+        l = Math.Max(l, c.Left); t = Math.Max(t, c.Top); rt = Math.Min(rt, c.Right); b = Math.Min(b, c.Bottom);
+        return Rectangle.FromLTRB(l, t, rt, b);
     }
 
     // ───────────────────────── 입력 처리 ─────────────────────────
@@ -160,16 +335,8 @@ internal sealed class CaptureOverlay : Form
                 _highlight = _mouseDown && _dragged ? Normalize(_dragStart, _cursor) : HitTest(true);
                 break;
             case CaptureMode.FixedSize:
-            {
-                var mon = MonitorClientBounds(_cursor);
-                int w = Math.Min(_fixedSize.Width, ClientSize.Width);
-                int h = Math.Min(_fixedSize.Height, ClientSize.Height);
-                int x = _cursor.X, y = _cursor.Y;
-                if (x + w > mon.Right) x = Math.Max(mon.Left, mon.Right - w);
-                if (y + h > mon.Bottom) y = Math.Max(mon.Top, mon.Bottom - h);
-                _highlight = new Rectangle(x, y, w, h);
+                _highlight = _fixedRect;
                 break;
-            }
             default:
                 _highlight = Rectangle.Empty;
                 break;
@@ -185,6 +352,14 @@ internal sealed class CaptureOverlay : Form
             _mouseDown = true;
             _dragged = false;
             _dragStart = e.Location;
+            if (_mode == CaptureMode.FixedSize)
+            {
+                ActiveControl = null;
+                Focus();
+                _editZone = ZoneAt(e.Location);
+                _editStartRect = _fixedRect;
+                _editStartMouse = e.Location;
+            }
         }
         else if (e.Button == MouseButtons.Right)
         {
@@ -200,8 +375,35 @@ internal sealed class CaptureOverlay : Form
         if (_mouseDown && !_dragged &&
             (Math.Abs(_cursor.X - _dragStart.X) > 3 || Math.Abs(_cursor.Y - _dragStart.Y) > 3))
             _dragged = true;
+
+        if (_mode == CaptureMode.FixedSize)
+        {
+            if (!_mouseDown)
+            {
+                Cursor = CursorFor(ZoneAt(e.Location));
+                return;
+            }
+            if (_editZone == Zone.None)
+            {
+                // 박스 밖에서 드래그하면 새 박스를 그림
+                if (_dragged) SetFixedRect(Normalize(_dragStart, _cursor));
+            }
+            else
+            {
+                SetFixedRect(ResizeFrom(_editStartRect, _editZone, e.X - _editStartMouse.X, e.Y - _editStartMouse.Y));
+            }
+            return;
+        }
+
         UpdateHighlight();
         Invalidate();
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        base.OnMouseDoubleClick(e);
+        if (_mode == CaptureMode.FixedSize && e.Button == MouseButtons.Left && _fixedRect.Contains(e.Location))
+            CaptureFixed();
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -216,6 +418,9 @@ internal sealed class CaptureOverlay : Form
 
         switch (_mode)
         {
+            case CaptureMode.FixedSize:
+                _editZone = Zone.None;
+                break;
             case CaptureMode.Region:
                 if (dragged && _highlight.Width >= 2 && _highlight.Height >= 2) Finish(_highlight);
                 else { _highlight = Rectangle.Empty; Invalidate(); }
@@ -228,20 +433,30 @@ internal sealed class CaptureOverlay : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        bool inNumber = _mode == CaptureMode.FixedSize && (_numW.ContainsFocus || _numH.ContainsFocus);
         switch (keyData)
         {
             case Keys.Escape:
                 Cancel();
                 return true;
             case Keys.Enter:
-                if (_mode != CaptureMode.Region && !_highlight.IsEmpty) Finish(_highlight);
+                if (_mode == CaptureMode.FixedSize) CaptureFixed();
+                else if (_mode != CaptureMode.Region && !_highlight.IsEmpty) Finish(_highlight);
                 return true;
-            case Keys.Left: Nudge(-1, 0); return true;
-            case Keys.Right: Nudge(1, 0); return true;
-            case Keys.Up: Nudge(0, -1); return true;
-            case Keys.Down: Nudge(0, 1); return true;
+            case Keys.Left or Keys.Right or Keys.Up or Keys.Down when inNumber:
+                break; // 숫자 상자에서는 값 올리기/내리기
+            case Keys.Left: Arrow(-1, 0); return true;
+            case Keys.Right: Arrow(1, 0); return true;
+            case Keys.Up: Arrow(0, -1); return true;
+            case Keys.Down: Arrow(0, 1); return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private void Arrow(int dx, int dy)
+    {
+        if (_mode == CaptureMode.FixedSize) SetFixedRect(new Rectangle(_fixedRect.X + dx, _fixedRect.Y + dy, _fixedRect.Width, _fixedRect.Height));
+        else Nudge(dx, dy);
     }
 
     private void Nudge(int dx, int dy)
@@ -335,6 +550,21 @@ internal sealed class CaptureOverlay : Form
             DrawLabel(g, $"{_highlight.Width} x {_highlight.Height}", _highlight);
         }
 
+        if (_mode == CaptureMode.FixedSize)
+        {
+            int hs = Math.Max(6, (int)(7 * DeviceDpi / 96f));
+            using var hb = new SolidBrush(_guide);
+            var r = _fixedRect;
+            foreach (var (x, y) in new[] { (r.Left, r.Top), (r.Left + r.Width / 2, r.Top), (r.Right, r.Top),
+                                           (r.Left, r.Top + r.Height / 2), (r.Right, r.Top + r.Height / 2),
+                                           (r.Left, r.Bottom), (r.Left + r.Width / 2, r.Bottom), (r.Right, r.Bottom) })
+            {
+                var hr = new Rectangle(x - hs / 2, y - hs / 2, hs, hs);
+                g.FillRectangle(Brushes.White, hr);
+                g.FillRectangle(hb, Rectangle.Inflate(hr, -1, -1));
+            }
+        }
+
         if (mag) DrawMagnifierFrame(g, magRect);
 
         if (_mode == CaptureMode.Scroll)
@@ -344,7 +574,7 @@ internal sealed class CaptureOverlay : Form
         else if (_mode == CaptureMode.Unit)
             DrawHint(g, "캡처할 영역을 클릭하세요  ·  Esc 취소");
         else if (_mode == CaptureMode.FixedSize)
-            DrawHint(g, $"{_fixedSize.Width} x {_fixedSize.Height} 크기로 캡처할 위치를 클릭하세요  ·  Esc 취소");
+            DrawHint(g, "박스를 드래그해서 위치·크기 조절  ·  Enter / 더블클릭 / [캡처]로 캡처  ·  Esc 취소");
     }
 
     private static readonly Font LabelFont = new("Malgun Gothic", 9f, FontStyle.Regular, GraphicsUnit.Point);

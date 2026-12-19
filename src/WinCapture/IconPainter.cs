@@ -98,8 +98,11 @@ internal sealed class ToolButton : Control
                  ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
         SetStyle(ControlStyles.Selectable, false);
         Cursor = Cursors.Hand;
-        Size = new Size(68, 66);
-        Margin = new Padding(1, 0, 1, 0);
+        Size = new Size(44, 42);
+        Margin = new Padding(0);
+        Font = new Font("Malgun Gothic", 7.5f);
+        AccessibleName = text;
+        AccessibleRole = AccessibleRole.PushButton;
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -112,7 +115,7 @@ internal sealed class ToolButton : Control
         var g = e.Graphics;
         g.Clear(Parent?.BackColor ?? SystemColors.Control);
         var r = ClientRectangle;
-        r.Inflate(-2, -2);
+        r.Inflate(-1, -1);
         if (Active || _hover || _pressed)
         {
             var c = _pressed ? Color.FromArgb(200, 222, 245) : Active ? Color.FromArgb(214, 232, 250) : Color.FromArgb(232, 240, 250);
@@ -122,11 +125,11 @@ internal sealed class ToolButton : Control
             g.FillPath(b, path);
         }
 
-        float iconSize = Height * 0.40f;
-        var iconBox = new RectangleF((Width - iconSize) / 2f, Height * 0.12f, iconSize, iconSize);
+        float iconSize = Height * 0.42f;
+        var iconBox = new RectangleF((Width - iconSize) / 2f, Height * 0.10f, iconSize, iconSize);
         IconPainter.Draw(g, IconKind, iconBox, Color.FromArgb(25, 25, 25));
 
-        var textRect = new Rectangle(0, (int)(Height * 0.60f), Width, (int)(Height * 0.36f));
+        var textRect = new Rectangle(0, (int)(Height * 0.58f), Width, (int)(Height * 0.40f));
         TextRenderer.DrawText(g, Text, Font, textRect, Color.FromArgb(40, 40, 40),
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
     }

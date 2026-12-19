@@ -1,0 +1,336 @@
+﻿# 윈캡쳐 실제 Windows 동작 테스트 (GitHub Actions windows 러너에서 실행)
+# 키보드/마우스 입력을 실제로 보내 단축키·캡처 결과를 확인하고, 스크린샷을 남깁니다.
+param([string]$Exe)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+
+Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class W
+{
+    [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public int data; public uint flags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Explicit)] struct U { [FieldOffset(0)] public KEYBDINPUT k; [FieldOffset(0)] public MOUSEINPUT m; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public U u; }
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+
+    [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] i, int size);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int n);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+
+    static void SendKey(ushort vk, bool up)
+    {
+        var i = new INPUT[1];
+        i[0].type = 1; i[0].u.k.wVk = vk; i[0].u.k.dwFlags = up ? 2u : 0u;
+        if (vk == 0x2C || (vk >= 0x21 && vk <= 0x28)) i[0].u.k.dwFlags |= 1u; // extended
+        SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static void Keys(params int[] vks)
+    {
+        foreach (var v in vks) { SendKey((ushort)v, false); Thread.Sleep(30); }
+        for (int j = vks.Length - 1; j >= 0; j--) { SendKey((ushort)vks[j], true); Thread.Sleep(30); }
+    }
+
+    static void Mouse(uint flags)
+    {
+        var i = new INPUT[1];
+        i[0].type = 0; i[0].u.m.flags = flags;
+        SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static void Move(int x, int y) { SetCursorPos(x, y); Thread.Sleep(40); }
+    public static void Click(int x, int y) { Move(x, y); Mouse(2); Thread.Sleep(60); Mouse(4); Thread.Sleep(100); }
+    public static void DoubleClick(int x, int y) { Move(x, y); Mouse(2); Mouse(4); Thread.Sleep(50); Mouse(2); Mouse(4); Thread.Sleep(150); }
+
+    public static void Drag(int x1, int y1, int x2, int y2)
+    {
+        Move(x1, y1); Mouse(2); Thread.Sleep(120);
+        for (int s = 1; s <= 10; s++) { Move(x1 + (x2 - x1) * s / 10, y1 + (y2 - y1) * s / 10); }
+        Thread.Sleep(120); Mouse(4); Thread.Sleep(150);
+    }
+
+    public static List<string> Windows()
+    {
+        var list = new List<string>();
+        EnumWindows((h, l) =>
+        {
+            if (!IsWindowVisible(h)) return true;
+            var sb = new StringBuilder(256); GetWindowText(h, sb, 256);
+            if (sb.Length == 0) return true;
+            RECT r; GetWindowRect(h, out r);
+            list.Add(sb + "|" + r.L + "," + r.T + "," + (r.R - r.L) + "," + (r.B - r.T));
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    public static int[] Find(string title)
+    {
+        foreach (var w in Windows())
+        {
+            var p = w.Split('|');
+            if (p[0] == title) { var a = p[1].Split(','); return new[] { int.Parse(a[0]), int.Parse(a[1]), int.Parse(a[2]), int.Parse(a[3]) }; }
+        }
+        return null;
+    }
+
+    public static void Shot(string path)
+    {
+        var v = System.Windows.Forms.SystemInformation.VirtualScreen;
+        using (var b = new Bitmap(v.Width, v.Height))
+        {
+            using (var g = Graphics.FromImage(b)) g.CopyFromScreen(v.Location, Point.Empty, v.Size);
+            b.Save(path);
+        }
+    }
+}
+'@
+
+$VK_CTRL = 0x11; $VK_SHIFT = 0x10; $VK_ENTER = 0x0D; $VK_ESC = 0x1B; $VK_PRT = 0x2C
+$results = New-Object System.Collections.Generic.List[string]
+$failed = 0
+$out = Join-Path $env:RUNNER_TEMP 'uitest'
+$cap = Join-Path $env:RUNNER_TEMP 'cap'
+New-Item -ItemType Directory -Force $out, $cap | Out-Null
+$logFile = Join-Path $env:LOCALAPPDATA 'WinCapture\log.txt'
+$settingsFile = Join-Path $env:APPDATA 'WinCapture\settings.json'
+$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+Write-Host "화면: $vs"
+
+function Check([string]$name, [bool]$ok, [string]$detail = '') {
+    $line = $(if ($ok) { 'PASS' } else { 'FAIL' }) + "  $name  $detail"
+    Write-Host $line
+    $script:results.Add($line)
+    if (-not $ok) { $script:failed++ }
+}
+function Shot([string]$name) { [W]::Shot((Join-Path $out "$name.png")) }
+function Files { @(Get-ChildItem $cap -File | Sort-Object LastWriteTime) }
+function WaitFiles([int]$n, [int]$sec = 8) {
+    $t = 0; while ((Files).Count -lt $n -and $t -lt $sec * 10) { Start-Sleep -Milliseconds 100; $t++ }
+    return (Files).Count -ge $n
+}
+function LastSize {
+    $f = (Files)[-1]
+    $img = [System.Drawing.Image]::FromFile($f.FullName)
+    try { return "$($img.Width)x$($img.Height)" } finally { $img.Dispose() }
+}
+function Visible([string]$title) { return $null -ne [W]::Find($title) }
+function WaitVisible([string]$title, [bool]$want = $true, [int]$sec = 5) {
+    $t = 0; while ((Visible $title) -ne $want -and $t -lt $sec * 10) { Start-Sleep -Milliseconds 100; $t++ }
+    return (Visible $title) -eq $want
+}
+function Hotkey([int]$vk) { [W]::Keys($VK_CTRL, $VK_SHIFT, $vk) }
+
+# ── 테스트용 설정 ──
+New-Item -ItemType Directory -Force (Split-Path $settingsFile) | Out-Null
+@{
+    OverlayOnLaunch = $true; RunAtStartup = $false; CloseToTray = $true; CopyToClipboard = $true; GuideColor = '빨강'
+    ImageFormat = 'PNG'; AutoSave = $true; SaveFolder = $cap; FixedW = 300; FixedH = 200
+    PrintScreenEnabled = $true; PrintScreenMode = 'Region'; ShowLauncher = $true
+    Hotkeys = @(
+        @{ Mode = 'Region'; Enabled = $true; Ctrl = $true; Shift = $true; Key = 'C' },
+        @{ Mode = 'Window'; Enabled = $true; Ctrl = $true; Shift = $true; Key = 'W' },
+        @{ Mode = 'FullScreen'; Enabled = $true; Ctrl = $true; Shift = $true; Key = 'A' },
+        @{ Mode = 'Scroll'; Enabled = $true; Ctrl = $true; Shift = $true; Key = 'S' },
+        @{ Mode = 'FixedSize'; Enabled = $true; Ctrl = $true; Shift = $true; Key = 'F' }
+    )
+} | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 $settingsFile
+
+# ── 1. 부팅 직후 재현: 다른 프로그램이 Ctrl+Shift+C 를 먼저 잡고 있다가 35초 뒤 놓음 ──
+$blocker = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', @'
+Add-Type -Name H -Namespace B -MemberDefinition '[DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint m, uint vk);'
+[B.H]::RegisterHotKey([IntPtr]::Zero, 1, 6, 0x43) | Out-Null
+Start-Sleep -Seconds 35
+'@
+Start-Sleep -Seconds 3
+$started = Get-Date
+$app = Start-Process $Exe -ArgumentList '--tray', '--no-update', '--test' -PassThru
+Start-Sleep -Seconds 6
+Check '프로그램 실행 유지' (-not $app.HasExited)
+Check '작업표시줄에 안 보이고 실행창도 처음엔 숨김' (-not (Visible '윈캡쳐 실행창'))
+$log = Get-Content $logFile -Raw -Encoding UTF8
+Check '부팅 재현: Ctrl+Shift+C 겹침 감지' ($log -match '단축키 등록 실패')
+
+# ── 2. PrintScreen → 실행창 + 캡처화면 → 드래그 ──
+[W]::Keys($VK_PRT)
+$ok = WaitVisible '윈캡쳐 캡처'
+Start-Sleep -Milliseconds 500
+Shot '01-printscreen'
+Check 'PrintScreen → 캡처 화면 표시' $ok
+$l = [W]::Find('윈캡쳐 실행창')
+Check 'PrintScreen → 실행창도 같이 표시' ($null -ne $l)
+if ($l) {
+    Check '실행창은 왼쪽 위' ($l[0] -lt 40 -and $l[1] -lt 40) "위치=$($l[0]),$($l[1])"
+    Check '실행창 크기 작게' ($l[2] -lt 420 -and $l[3] -lt 100) "크기=$($l[2])x$($l[3])"
+}
+[W]::Drag(300, 300, 500, 450)
+$ok = WaitFiles 1
+Check '직접지정 드래그 → 파일 저장' $ok
+if ($ok) { $s = LastSize; Check '직접지정 크기 201x151' ($s -eq '201x151') $s }
+Check '클립보드에 이미지 복사' ([System.Windows.Forms.Clipboard]::ContainsImage())
+Check '캡처 후 캡처화면/실행창 닫힘' ((WaitVisible '윈캡쳐 캡처' $false) -and -not (Visible '윈캡쳐 실행창'))
+
+# ── 3. 전체화면 단축키 → 모든 모니터 ──
+Hotkey 0x41
+$ok = WaitFiles 2
+Check '전체화면 → 파일 저장' $ok
+if ($ok) { $s = LastSize; Check '전체화면 = 모든 모니터 크기' ($s -eq "$($vs.Width)x$($vs.Height)") $s }
+
+# ── 4. 크기지정: 박스 모서리 드래그 → Enter ──
+Hotkey 0x46
+$ok = WaitVisible '윈캡쳐 캡처'
+Start-Sleep -Milliseconds 500
+Shot '02-fixed-start'
+Check '크기지정 → 캡처 화면' $ok
+$mon = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).Bounds
+$bx = $mon.X + [int](($mon.Width - 300) / 2); $by = $mon.Y + [int](($mon.Height - 200) / 2)
+[W]::Drag($bx + 300, $by + 200, $bx + 350, $by + 250)   # 오른쪽 아래 모서리
+Start-Sleep -Milliseconds 300
+Shot '03-fixed-resized'
+[W]::Keys($VK_ENTER)
+$ok = WaitFiles 3
+Check '크기지정 Enter → 파일 저장' $ok
+if ($ok) { $s = LastSize; Check '크기지정 모서리 드래그 → 350x250' ($s -eq '350x250') $s }
+
+# 다시 열면 같은 위치/크기, 숫자 상자로 가로 400 입력
+Hotkey 0x46
+WaitVisible '윈캡쳐 캡처' | Out-Null
+Start-Sleep -Milliseconds 500
+Shot '04-fixed-remembered'
+$set = Get-Content $settingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+Check '크기지정 박스 기억 (설정 저장)' ($set.FixedW -eq 350 -and $set.FixedH -eq 250 -and $set.FixedX -eq $bx) "$($set.FixedX),$($set.FixedY) $($set.FixedW)x$($set.FixedH)"
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '윈캡쳐 캡처')
+$ov = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+$edits = $null
+if ($ov) {
+    $ec = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+    $edits = $ov.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ec)
+}
+Check '크기지정 숫자 상자 2개' ($edits -and $edits.Count -ge 2) "$($edits.Count)"
+if ($edits -and $edits.Count -ge 2) {
+    $r = $edits[0].Current.BoundingRectangle
+    [W]::DoubleClick([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+    [System.Windows.Forms.SendKeys]::SendWait('^a400')
+    Start-Sleep -Milliseconds 300
+    Shot '05-fixed-number'
+    [W]::Keys($VK_ENTER)
+    $ok = WaitFiles 4
+    Check '숫자 상자 입력 후 Enter → 저장' $ok
+    if ($ok) { $s = LastSize; Check '숫자 상자 가로 400 → 400x250' ($s -eq '400x250') $s }
+} else { [W]::Keys($VK_ESC) }
+WaitVisible '윈캡쳐 캡처' $false | Out-Null
+
+# ── 5. 실행창 '전체화면' 버튼 클릭 ──
+[W]::Keys($VK_PRT)
+WaitVisible '윈캡쳐 실행창' | Out-Null
+Start-Sleep -Milliseconds 500
+$lc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '윈캡쳐 실행창')
+$la = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $lc)
+$names = @()
+if ($la) {
+    $all = $la.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($e in $all) { if ($e.Current.Name) { $names += $e.Current.Name } }
+}
+Write-Host "실행창 버튼: $($names -join ', ')"
+Check '실행창 버튼 구성' (($names -contains '직접지정') -and ($names -contains '창') -and ($names -contains '전체화면') -and ($names -contains '스크롤') -and ($names -contains '크기지정') -and ($names -contains '메뉴') -and -not ($names -contains '단위영역') -and -not ($names -contains '캡처목록')) ($names -join ',')
+$bc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '전체화면')
+$btn = $null; if ($la) { $btn = $la.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $bc) }
+if ($btn) {
+    $r = $btn.Current.BoundingRectangle
+    [W]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+    $ok = WaitFiles 5
+    Check '실행창 전체화면 버튼 → 저장' $ok
+    if ($ok) { $s = LastSize; Check '버튼 전체화면 = 모든 모니터 크기' ($s -eq "$($vs.Width)x$($vs.Height)") $s }
+} else { Check '실행창 전체화면 버튼 찾기' $false; [W]::Keys($VK_ESC) }
+WaitVisible '윈캡쳐 캡처' $false | Out-Null
+
+# ── 6. Esc 취소 ──
+[W]::Keys($VK_PRT)
+WaitVisible '윈캡쳐 캡처' | Out-Null
+[W]::Keys($VK_ESC)
+Check 'Esc → 취소' ((WaitVisible '윈캡쳐 캡처' $false) -and (WaitVisible '윈캡쳐 실행창' $false))
+Check 'Esc → 파일 안 생김' ((Files).Count -eq 5)
+
+# ── 7. 창 캡처, 스크롤 캡처 (메모장) ──
+$txt = Join-Path $out 'long.txt'
+(1..400 | ForEach-Object { "줄 $_ " + ('가나다라마바사 ' * 6) }) | Set-Content -Encoding UTF8 $txt
+$np = Start-Process notepad $txt -PassThru
+Start-Sleep -Seconds 3
+$npw = $null
+foreach ($w in [W]::Windows()) { if ($w -like '*long*') { $npw = $w } }
+Write-Host "메모장: $npw"
+if ($npw) {
+    $a = ($npw.Split('|')[1]).Split(',') | ForEach-Object { [int]$_ }
+    $cx = $a[0] + [int]($a[2] / 2); $cy = $a[1] + [int]($a[3] / 2)
+    Hotkey 0x57
+    WaitVisible '윈캡쳐 캡처' | Out-Null
+    [W]::Move($cx, $cy); Start-Sleep -Milliseconds 400
+    Shot '06-window-hover'
+    [W]::Click($cx, $cy)
+    $ok = WaitFiles 6
+    Check '창 캡처 → 저장' $ok
+    if ($ok) { $s = LastSize; Check '창 캡처 크기 ≈ 메모장 창' ([math]::Abs([int]$s.Split('x')[0] - $a[2]) -le 20) "$s (창 $($a[2])x$($a[3]))" }
+
+    Hotkey 0x53
+    WaitVisible '윈캡쳐 캡처' | Out-Null
+    [W]::Move($cx, $cy + 40); Start-Sleep -Milliseconds 400
+    Shot '07-scroll-hover'
+    [W]::Click($cx, $cy + 40)
+    $ok = WaitFiles 7 60
+    Check '스크롤 캡처 → 저장' $ok
+    if ($ok) { $s = LastSize; Check '스크롤 캡처가 창보다 길게' ([int]$s.Split('x')[1] -gt $a[3] * 2) $s }
+    Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+} else { Check '메모장 찾기' $false }
+
+# ── 8. 겹쳤던 Ctrl+Shift+C 가 풀린 뒤 다시 등록되는지 (30초 재시도) ──
+$wait = 75 - ((Get-Date) - $started).TotalSeconds
+if ($wait -gt 0) { Start-Sleep -Seconds ([int]$wait) }
+$before = (Files).Count
+Hotkey 0x43
+$ok = WaitVisible '윈캡쳐 캡처'
+Shot '08-ctrl-shift-c-after-retry'
+Check '부팅 재현: 겹침 풀린 뒤 Ctrl+Shift+C 동작' $ok
+if ($ok) {
+    [W]::Drag(200, 200, 400, 300)
+    Check 'Ctrl+Shift+C 드래그 → 저장' (WaitFiles ($before + 1))
+}
+
+# ── 9. 2분 이상 지난 뒤에도 PrintScreen 동작 (훅 재설치 확인) ──
+$wait = 140 - ((Get-Date) - $started).TotalSeconds
+if ($wait -gt 0) { Start-Sleep -Seconds ([int]$wait) }
+$before = (Files).Count
+[W]::Keys($VK_PRT)
+$ok = WaitVisible '윈캡쳐 캡처'
+Check '2분 후에도 PrintScreen 동작' $ok
+if ($ok) { [W]::Drag(250, 250, 350, 350); Check '2분 후 캡처 저장' (WaitFiles ($before + 1)) }
+
+# ── 마무리 ──
+Check '프로그램이 계속 실행 중' (-not $app.HasExited)
+$log = Get-Content $logFile -Raw -Encoding UTF8
+$errs = @(($log -split "`n") | Where-Object { $_ -match '\[ERROR\]' -and $_ -notmatch '단축키 등록 실패' })
+Check '오류 기록 없음' ($errs.Count -eq 0) ($errs -join ' / ')
+Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+Stop-Process -Id $blocker.Id -Force -ErrorAction SilentlyContinue
+
+Copy-Item $logFile $out -ErrorAction SilentlyContinue
+Copy-Item $settingsFile $out -ErrorAction SilentlyContinue
+Copy-Item "$cap\*" $out -ErrorAction SilentlyContinue
+$results | Set-Content -Encoding UTF8 (Join-Path $out 'results.txt')
+Write-Host ""
+Write-Host "실패 $failed 건"
+if ($failed -gt 0) { exit 1 }

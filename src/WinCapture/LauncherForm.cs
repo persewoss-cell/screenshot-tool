@@ -5,7 +5,6 @@ internal sealed class LauncherForm : Form
 {
     public event Action<CaptureMode> ModeClicked;
     public event Action CancelClicked;
-    public event Action ListClicked;
     public event Action<Control> MenuClicked;
     public event Action CloseRequested;
 
@@ -19,9 +18,9 @@ internal sealed class LauncherForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = AppInfo.Name + " 실행창";
         Icon = AppInfo.Icon;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
+        FormBorderStyle = FormBorderStyle.FixedToolWindow; // 작은 제목줄
         MaximizeBox = false;
-        MinimizeBox = true;
+        MinimizeBox = false;
         ShowInTaskbar = false;
         TopMost = true;
         KeyPreview = true;
@@ -34,7 +33,7 @@ internal sealed class LauncherForm : Form
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(6, 6, 6, 6),
+            Padding = new Padding(3),
             Location = new Point(0, 0),
             BackColor = BackColor,
         };
@@ -46,15 +45,10 @@ internal sealed class LauncherForm : Form
 
         AddMode(flow, CaptureMode.Region, ToolIcon.Region, "직접지정");
         AddMode(flow, CaptureMode.Window, ToolIcon.Window, "창");
-        AddMode(flow, CaptureMode.Unit, ToolIcon.Unit, "단위영역");
         AddMode(flow, CaptureMode.FullScreen, ToolIcon.FullScreen, "전체화면");
         AddMode(flow, CaptureMode.Scroll, ToolIcon.Scroll, "스크롤");
         AddMode(flow, CaptureMode.FixedSize, ToolIcon.FixedSize, "크기지정");
         flow.Controls.Add(Separator());
-
-        var list = new ToolButton(ToolIcon.List, "캡처목록");
-        list.Click += (_, _) => ListClicked?.Invoke();
-        flow.Controls.Add(list);
 
         _menuButton = new ToolButton(ToolIcon.Menu, "메뉴");
         _menuButton.Click += (_, _) => MenuClicked?.Invoke(_menuButton);
@@ -77,8 +71,8 @@ internal sealed class LauncherForm : Form
 
     private static Control Separator() => new Panel
     {
-        Size = new Size(1, 54),
-        Margin = new Padding(5, 6, 5, 6),
+        Size = new Size(1, 32),
+        Margin = new Padding(3, 5, 3, 5),
         BackColor = Color.FromArgb(220, 220, 220),
     };
 
@@ -129,7 +123,7 @@ internal sealed class LauncherForm : Form
         base.OnFormClosing(e);
     }
 
-    /// <summary>저장된 위치(없으면 커서가 있는 화면 위쪽 가운데)에 띄웁니다.</summary>
+    /// <summary>저장된 위치(없으면 커서가 있는 화면의 왼쪽 위)에 띄웁니다.</summary>
     public void PlaceAt(int savedX, int savedY)
     {
         var p = new Point(savedX, savedY);
@@ -137,7 +131,7 @@ internal sealed class LauncherForm : Form
         if (!valid)
         {
             var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
-            p = new Point(wa.X + (wa.Width - Width) / 2, wa.Y + (int)(wa.Height * 0.08));
+            p = new Point(wa.X + 8, wa.Y + 8);
         }
         Location = p;
     }

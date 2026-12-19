@@ -24,7 +24,13 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) =>
-            MessageBox.Show("오류가 발생했습니다.\n\n" + e.Exception.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        {
+            Log.Error("처리되지 않은 오류", e.Exception);
+            if (!Environment.GetCommandLineArgs().Contains("--test"))
+                MessageBox.Show("오류가 발생했습니다.\n\n" + e.Exception.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error("치명적 오류", e.ExceptionObject as Exception);
+        Log.Info($"시작 {AppInfo.Version} args=[{string.Join(" ", args)}]");
 
         Application.Run(new AppController(args));
     }

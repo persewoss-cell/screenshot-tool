@@ -6,6 +6,13 @@ namespace WinCapture;
 
 public enum CaptureMode { Region, Window, Unit, FullScreen, Scroll, FixedSize }
 
+public static class CaptureModes
+{
+    /// <summary>실제로 쓰는 캡처 방식 (단위영역 제외).</summary>
+    public static readonly CaptureMode[] Used =
+        { CaptureMode.Region, CaptureMode.Window, CaptureMode.FullScreen, CaptureMode.Scroll, CaptureMode.FixedSize };
+}
+
 public static class CaptureModeNames
 {
     public static string Get(CaptureMode m) => m switch
@@ -61,13 +68,6 @@ public class HotkeyItem
     }
 }
 
-public class SizePreset
-{
-    public int Width { get; set; }
-    public int Height { get; set; }
-    public override string ToString() => $"{Width} x {Height}";
-}
-
 public class AppSettings
 {
     // 일반 설정
@@ -84,22 +84,22 @@ public class AppSettings
     public string FileDateFormat { get; set; } = "yyyyMMdd_HHmmss";
     public bool AutoSave { get; set; } = true;
     public string SaveFolder { get; set; } = DefaultSaveFolder;
-    public List<SizePreset> SizePresets { get; set; } = new();
-    public SizePreset LastFixedSize { get; set; } = new SizePreset { Width = 800, Height = 600 };
+
+    // 크기지정 캡처: 마지막 박스 위치/크기 (화면 좌표, 처음엔 미설정)
+    public int FixedX { get; set; } = int.MinValue;
+    public int FixedY { get; set; } = int.MinValue;
+    public int FixedW { get; set; } = 800;
+    public int FixedH { get; set; } = 600;
 
     // 단축키 설정
     public bool PrintScreenEnabled { get; set; } = true;
     public CaptureMode PrintScreenMode { get; set; } = CaptureMode.Region;
     public List<HotkeyItem> Hotkeys { get; set; } = DefaultHotkeys();
 
-    // 캡처목록 설정
-    public bool ConfirmClearList { get; set; } = true;
-    public bool NotifySaveAll { get; set; } = true;
-    public bool ConfirmDeleteList { get; set; } = true;
-
-    // 기타
-    public int LauncherX { get; set; } = int.MinValue;
-    public int LauncherY { get; set; } = int.MinValue;
+    // 실행창
+    public bool ShowLauncher { get; set; } = true;   // 캡처할 때 실행창 보기
+    public int LauncherLeft { get; set; } = int.MinValue;
+    public int LauncherTop { get; set; } = int.MinValue;
 
     public static string DefaultSaveFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "캡쳐");
@@ -108,7 +108,6 @@ public class AppSettings
     {
         new HotkeyItem { Mode = CaptureMode.Region, Enabled = true, Key = Keys.C },
         new HotkeyItem { Mode = CaptureMode.Window, Key = Keys.W },
-        new HotkeyItem { Mode = CaptureMode.Unit, Key = Keys.D },
         new HotkeyItem { Mode = CaptureMode.FullScreen, Key = Keys.A },
         new HotkeyItem { Mode = CaptureMode.Scroll, Key = Keys.S },
         new HotkeyItem { Mode = CaptureMode.FixedSize, Key = Keys.F },
@@ -145,12 +144,13 @@ public class AppSettings
     public void Normalize()
     {
         Hotkeys ??= DefaultHotkeys();
+        Hotkeys.RemoveAll(h => h.Mode == CaptureMode.Unit); // 단위영역은 사용 안 함
+        if (PrintScreenMode == CaptureMode.Unit) PrintScreenMode = CaptureMode.Region;
         foreach (var def in DefaultHotkeys())
             if (!Hotkeys.Any(h => h.Mode == def.Mode)) Hotkeys.Add(def);
         Hotkeys = Hotkeys.GroupBy(h => h.Mode).Select(g => g.First()).OrderBy(h => h.Mode).ToList();
-        SizePresets ??= new();
-        if (SizePresets.Count > 6) SizePresets = SizePresets.Take(6).ToList();
-        LastFixedSize ??= new SizePreset { Width = 800, Height = 600 };
+        FixedW = Math.Clamp(FixedW, 10, 20000);
+        FixedH = Math.Clamp(FixedH, 10, 20000);
         if (string.IsNullOrWhiteSpace(SaveFolder)) SaveFolder = DefaultSaveFolder;
         if (string.IsNullOrWhiteSpace(FileDateFormat)) FileDateFormat = "yyyyMMdd_HHmmss";
         if (ImageFormat is not ("PNG" or "JPG" or "BMP")) ImageFormat = "PNG";
