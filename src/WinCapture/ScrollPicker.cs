@@ -9,7 +9,7 @@ namespace WinCapture;
 /// </summary>
 internal sealed class ScrollPicker : IDisposable
 {
-    public event Action<Rectangle> Picked;
+    public event Action<Rectangle, Point> Picked;
     public event Action Cancelled;
 
     private const int EnterId = 0x7E60, EscId = 0x7E61;
@@ -129,9 +129,8 @@ internal sealed class ScrollPicker : IDisposable
         if (_done) return;
         // Enter를 누른 위치로 스크롤 영역을 확실히 찾음 (최대 1.5초)
         var p0 = Cursor.Position;
-        if (_uiaQueryPt != p0 || _uiaTask != null)
         {
-            var t = Task.Run(() => UiaScroll.Find(p0));
+            var t = Task.Run(() => UiaScroll.Find(p0, log: true));
             _uiaRect = t.Wait(1500) ? t.Result : Rectangle.Empty;
             _uiaTask = null;
             _uiaQueryPt = p0;
@@ -144,7 +143,7 @@ internal sealed class ScrollPicker : IDisposable
         _done = true;
         var r = _rect;
         Close();
-        Picked?.Invoke(r);
+        Picked?.Invoke(r, p0);
     }
 
     public void Cancel()

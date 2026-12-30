@@ -9,14 +9,21 @@ namespace WinCapture;
 /// </summary>
 internal static class UiaScroll
 {
-    public static Rectangle Find(Point p)
+    public static Rectangle Find(Point p, bool log = false)
     {
+        var chain = log ? new System.Text.StringBuilder() : null;
         try
         {
             var el = AutomationElement.FromPoint(new System.Windows.Point(p.X, p.Y));
             var walker = TreeWalker.ControlViewWalker;
             for (int depth = 0; el != null && depth < 40; depth++)
             {
+                if (chain != null)
+                {
+                    var c = el.Current;
+                    chain.Append($" > {c.ControlType.ProgrammaticName.Replace("ControlType.", "")}[{c.ClassName}] {c.BoundingRectangle}");
+                    if (el.TryGetCurrentPattern(ScrollPattern.Pattern, out object sp0)) chain.Append($" scroll(v={((ScrollPattern)sp0).Current.VerticallyScrollable})");
+                }
                 if (el.TryGetCurrentPattern(ScrollPattern.Pattern, out object pat) &&
                     pat is ScrollPattern sp && sp.Current.VerticallyScrollable)
                 {
@@ -25,7 +32,11 @@ internal static class UiaScroll
                     {
                         var r = Rectangle.FromLTRB((int)Math.Round(b.Left), (int)Math.Round(b.Top),
                                                    (int)Math.Round(b.Right), (int)Math.Round(b.Bottom));
-                        if (r.Contains(p)) return r;
+                        if (r.Contains(p))
+                        {
+                            if (chain != null) Log.Info($"스크롤 영역 찾음 {r}:{chain}");
+                            return r;
+                        }
                     }
                 }
                 if (el.Current.ControlType == ControlType.Window) break;
@@ -36,6 +47,7 @@ internal static class UiaScroll
         {
             Log.Info($"UI 자동화로 스크롤 영역 찾기 실패: {ex.GetType().Name}");
         }
+        if (chain != null) Log.Info($"스크롤 영역 못 찾음 {p}:{chain}");
         return Rectangle.Empty;
     }
 }

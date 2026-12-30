@@ -16,7 +16,8 @@ internal static class ScrollCapture
     private const int Buckets = 64;       // 한 줄을 64칸으로 나눠 밝기 평균으로 비교
     private const int Tolerance = 6;      // 칸별 밝기 차이 허용치 (글자 번짐 등)
 
-    public static async Task<Bitmap> RunAsync(Rectangle area)
+    /// <param name="wheelAt">휠을 굴릴 위치 (사용자가 가리킨 곳). 없으면 영역 가운데.</param>
+    public static async Task<Bitmap> RunAsync(Rectangle area, Point? wheelAt = null)
     {
         _stopRequested = false;
         using var status = new ScrollStatusForm(area);
@@ -25,7 +26,7 @@ internal static class ScrollCapture
         GetCursorPos(out var oldCursor);
         try
         {
-            return await Task.Run(() => CaptureLoop(area, status));
+            return await Task.Run(() => CaptureLoop(area, status, wheelAt));
         }
         finally
         {
@@ -66,14 +67,16 @@ internal static class ScrollCapture
         }
     }
 
-    private static Bitmap CaptureLoop(Rectangle area, ScrollStatusForm status)
+    private static Bitmap CaptureLoop(Rectangle area, ScrollStatusForm status, Point? wheelAt)
     {
         // 단축키(Ctrl·Shift 등)에서 손을 뗄 때까지 기다림: 누른 채로 휠이 돌면 확대/가로 스크롤이 됨
         for (int i = 0; i < 100 && (IsKeyDown(VK_CONTROL) || IsKeyDown(VK_SHIFT) || IsKeyDown(VK_MENU) ||
                                     IsKeyDown(VK_LWIN) || IsKeyDown(VK_RWIN)); i++)
             Thread.Sleep(30);
 
-        var center = new Point(area.X + area.Width / 2, area.Y + area.Height / 2);
+        // 사용자가 가리킨 곳에서 휠을 굴림: 웹페이지처럼 창 하나에 스크롤 칸이 여러 개면 그 칸만 움직이고,
+        // 움직이는 부분만 잘라 내므로 가리킨 칸만 찍힘
+        var center = wheelAt is Point wa && area.Contains(wa) ? wa : new Point(area.X + area.Width / 2, area.Y + area.Height / 2);
         SetCursorPos(center.X, center.Y);
         Thread.Sleep(150);
         // 카톡 목록처럼 마우스가 올라간 줄이 회색으로 바뀌는 화면이 있어서, 휠을 굴릴 때만 커서를 올리고

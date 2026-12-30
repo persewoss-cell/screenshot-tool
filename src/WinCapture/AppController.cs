@@ -339,12 +339,12 @@ internal sealed class AppController : ApplicationContext
         var picker = new ScrollPicker(_settings.GuideColorValue,
             p => _launcher.Visible && _launcher.Bounds.Contains(p));
         _picker = picker;
-        picker.Picked += async r =>
+        picker.Picked += async (r, at) =>
         {
             ClosePicker();
             HideLauncher();
             await Task.Delay(120);
-            await RunScroll(r);
+            await RunScroll(r, at);
         };
         picker.Cancelled += CancelAll;
         if (withLauncher)
@@ -367,12 +367,12 @@ internal sealed class AppController : ApplicationContext
         _launcher.BeginInvoke(() => p.Dispose());
     }
 
-    private async Task RunScroll(Rectangle screenRect)
+    private async Task RunScroll(Rectangle screenRect, Point? wheelAt = null)
     {
         _busy = true;
         try
         {
-            using var bmp = await ScrollCapture.RunAsync(screenRect);
+            using var bmp = await ScrollCapture.RunAsync(screenRect, wheelAt);
             Deliver(bmp);
         }
         catch (Exception ex)
