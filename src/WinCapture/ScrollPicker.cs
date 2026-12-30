@@ -20,6 +20,11 @@ internal sealed class ScrollPicker : IDisposable
     private WindowFinder _finder;
     private long _finderTime;
     private Rectangle _rect;
+    // UI 자동화로 찾은 창 안의 스크롤 영역 (웹페이지 안 스크롤 칸 등)
+    private Task<Rectangle> _uiaTask;
+    private Point _uiaQueryPt = new(int.MinValue, int.MinValue), _lastPos;
+    private Rectangle _uiaRect;
+    private long _lastMove;
     private bool _enterHotkey, _escHotkey, _enterWasDown = true, _escWasDown = true, _done;
 
     public Rectangle Current => _rect;
@@ -70,6 +75,7 @@ internal sealed class ScrollPicker : IDisposable
         }
         var r = _finder.Hit(p, unit: true);
         r.Intersect(ScreenGrabber.VirtualScreen);
+        r = Refine(r, p, now);
         if (r.Width < 20 || r.Height < 20) r = Rectangle.Empty;
         if (r != _rect)
         {
@@ -84,9 +90,53 @@ internal sealed class ScrollPicker : IDisposable
         RaiseTopmost(_hint.Handle);
     }
 
+    /// <summary>창 사각형 안에서 UI 자동화로 찾은 더 작은 스크롤 영역이 있으면 그것으로.</summary>
+    private Rectangle Refine(Rectangle win, Point p, long now)
+    {
+        if (p != _lastPos)
+        {
+            _lastPos = p;
+            _lastMove = now;
+            if (!_uiaRect.Contains(p)) _uiaRect = Rectangle.Empty;
+        }
+        if (_uiaTask != null && _uiaTask.IsCompleted)
+        {
+            var res = _uiaTask.IsCompletedSuccessfully ? _uiaTask.Result : Rectangle.Empty;
+            _uiaTask = null;
+            _uiaRect = res.Contains(p) ? res : Rectangle.Empty;
+        }
+        // 마우스가 잠깐 멈추면 백그라운드에서 찾아봄
+        if (_uiaTask == null && now - _lastMove >= 120 && _uiaQueryPt != p)
+        {
+            _uiaQueryPt = p;
+            var q = p;
+            _uiaTask = Task.Run(() => UiaScroll.Find(q));
+        }
+        return Pick(win, _uiaRect, p);
+    }
+
+    private static Rectangle Pick(Rectangle win, Rectangle uia, Point p)
+    {
+        if (win.IsEmpty || uia.IsEmpty || !uia.Contains(p)) return win;
+        var r = Rectangle.Intersect(uia, win);
+        if (r.Width < 40 || r.Height < 40) return win;
+        if ((long)r.Width * r.Height >= (long)win.Width * win.Height * 97 / 100) return win;
+        return r;
+    }
+
     private void Start()
     {
         if (_done) return;
+        // Enter를 누른 위치로 스크롤 영역을 확실히 찾음 (최대 1.5초)
+        var p0 = Cursor.Position;
+        if (_uiaQueryPt != p0 || _uiaTask != null)
+        {
+            var t = Task.Run(() => UiaScroll.Find(p0));
+            _uiaRect = t.Wait(1500) ? t.Result : Rectangle.Empty;
+            _uiaTask = null;
+            _uiaQueryPt = p0;
+            _lastPos = p0;
+        }
         _finder = null;
         _finderTime = 0;
         Tick(); // 지금 커서 위치로 한 번 더

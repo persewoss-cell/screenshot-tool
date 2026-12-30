@@ -18,6 +18,7 @@ internal static class ScrollCapture
 
     public static async Task<Bitmap> RunAsync(Rectangle area)
     {
+        _stopRequested = false;
         using var status = new ScrollStatusForm(area);
         status.ShowStatus();
 
@@ -44,7 +45,26 @@ internal static class ScrollCapture
         public void Dispose() => Bmp?.Dispose();
     }
 
-    private static bool Stop() => IsKeyDown(VK_ESCAPE) || IsKeyDown(VK_RBUTTON);
+    private static volatile bool _stopRequested;
+
+    /// <summary>Esc(전역 단축키로도 받음) 또는 오른쪽 버튼 → 멈춤. 한 번 눌리면 계속 멈춤 상태.</summary>
+    private static bool Stop()
+    {
+        if (!_stopRequested && (IsKeyDown(VK_ESCAPE) || IsKeyDown(VK_RBUTTON))) _stopRequested = true;
+        return _stopRequested;
+    }
+
+    /// <summary>기다리는 동안에도 Esc를 바로 알아챔.</summary>
+    private static void Nap(int ms)
+    {
+        long end = Environment.TickCount64 + ms;
+        while (!Stop())
+        {
+            long left = end - Environment.TickCount64;
+            if (left <= 0) return;
+            Thread.Sleep((int)Math.Min(20, left));
+        }
+    }
 
     private static Bitmap CaptureLoop(Rectangle area, ScrollStatusForm status)
     {
@@ -91,14 +111,15 @@ internal static class ScrollCapture
         Frame Settle(Frame f)
         {
             if (f == null || settleMs <= 0) return f;
-            Thread.Sleep(settleMs);
+            Nap(settleMs);
             for (int i = 0; i < 10; i++)
             {
                 var g = Grab(area);
                 if (SameFrame(f, g)) { g.Dispose(); break; }
                 f.Dispose();
                 f = g;
-                Thread.Sleep(200);
+                Nap(200);
+                if (Stop()) break;
             }
             return f;
         }
@@ -129,7 +150,7 @@ internal static class ScrollCapture
                     Log.Info($"스크롤 캡처: step {step} 휠 {notches}칸 → 화면 변화 없음");
                     cur.Dispose();
                     if (++noMove >= 3) break; // 끝까지 내려감
-                    Thread.Sleep(400 * noMove); // 목록을 더 불러오는 중일 수 있어 잠깐 기다림
+                    Nap(400 * noMove); // 목록을 더 불러오는 중일 수 있어 잠깐 기다림
                     continue;
                 }
                 noMove = 0;
@@ -257,12 +278,13 @@ internal static class ScrollCapture
     /// <summary>부드러운 스크롤이 멈출 때까지 기다렸다가 찍습니다.</summary>
     private static Frame WaitStable(Rectangle area, Frame before)
     {
-        Thread.Sleep(120);
+        Nap(120);
         var a = Grab(area);
         for (int i = 0; i < 15; i++) // 최대 약 1.5초
         {
             if (Stop()) { a.Dispose(); return null; }
-            Thread.Sleep(100);
+            Nap(100);
+            if (Stop()) { a.Dispose(); return null; }
             var b = Grab(area);
             bool stable = SameFrame(a, b);
             a.Dispose();
@@ -506,8 +528,27 @@ internal static class ScrollCapture
             }
         }
 
+        private const int EscId = 0x7E62;
+        private bool _escHotkey;
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_HOTKEY && (int)m.WParam == EscId) { _stopRequested = true; return; }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (_escHotkey) UnregisterHotKey(Handle, EscId);
+            _escHotkey = false;
+            base.OnHandleDestroyed(e);
+        }
+
         public void ShowStatus()
         {
+            // 브라우저가 Esc를 먼저 가져가거나 짧게 눌러도 놓치지 않게 Esc를 잠깐 전역 단축키로 받음
+            CreateHandle();
+            _escHotkey = RegisterHotKey(Handle, EscId, 0, VK_ESCAPE);
             var mon = Screen.FromRectangle(_area).Bounds;
             var candidates = new[]
             {

@@ -450,6 +450,40 @@ if ($er) {
 Stop-Process -Id $ep.Id -Force -ErrorAction SilentlyContinue
 Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
+# ── 7-3b. 웹페이지 안에 스크롤 칸이 2개: 마우스 올린 칸만 따로 ──
+$two = Join-Path $out 'twopane.html'
+$lr = (1..150 | ForEach-Object { "<div class=r>왼쪽 칸 $_ 가나다라</div>" }) -join "`n"
+$rr = (1..200 | ForEach-Object { "<div class=r>오른쪽 칸 $_ 마바사아자</div>" }) -join "`n"
+"<html><head><meta charset=utf-8><title>twopane</title><style>html,body{margin:0;height:100%;overflow:hidden;font:15px 'Malgun Gothic'} .wrap{display:flex;height:100%} .p{flex:1;overflow-y:auto;height:100%} #a{background:#f4fff4;border-right:2px solid #888} .r{height:30px;border-bottom:1px solid #ccc;padding-left:16px}</style></head><body><div class=wrap><div class=p id=a>$lr</div><div class=p id=b>$rr</div></div></body></html>" | Set-Content -Encoding UTF8 $two
+$ep = Start-Process $edge -PassThru -ArgumentList "--app=file:///$($two.Replace('\','/'))", '--window-size=800,560', '--window-position=100,80', '--no-first-run', '--no-default-browser-check', "--user-data-dir=$env:RUNNER_TEMP\edge3"
+$t = 0; while (-not (Visible 'twopane') -and $t -lt 200) { Start-Sleep -Milliseconds 100; $t++ }
+Start-Sleep -Seconds 3
+$tr = [W]::Find('twopane')
+if ($tr) {
+    $px = $tr[0] + [int]($tr[2] * 3 / 4); $py = $tr[1] + [int]($tr[3] / 2)
+    [W]::Click($px, $py); Start-Sleep -Milliseconds 300
+    $before = (Files).Count
+    [W]::Move($px, $py); Start-Sleep -Milliseconds 300
+    Hotkey 0x53
+    WaitVisible '윈캡쳐 스크롤 영역' | Out-Null
+    [W]::Move($px + 5, $py + 5); Start-Sleep -Milliseconds 2500
+    Shot '10b-twopane-wait'
+    $br = [W]::Find('윈캡쳐 스크롤 영역')
+    if ($br) { Check '스크롤 칸 2개: 테두리가 오른쪽 칸만' ($br[2] -lt $tr[2] * 0.7 -and $br[0] -gt $tr[0] + $tr[2] * 0.3) "테두리 $($br -join ',') / 창 $($tr -join ',')" }
+    [W]::Keys($VK_ENTER)
+    $ok = WaitFiles ($before + 1) 120
+    Check '스크롤 칸 2개: 저장' $ok
+    if ($ok) {
+        $s = LastSize; $w2 = [int]$s.Split('x')[0]; $h2 = [int]$s.Split('x')[1]
+        Check '스크롤 칸 2개: 오른쪽 칸만 끝까지 (200줄 ≈ 6200px)' ($w2 -lt $tr[2] * 0.7 -and [math]::Abs($h2 - 6200) -le 60) "$s (창 $($tr[2])x$($tr[3]))"
+        $f = (Files)[-1]; $bmp = New-Object System.Drawing.Bitmap $f.FullName
+        $c = $bmp.GetPixel(4, 10); $bmp.Dispose()
+        Check '스크롤 칸 2개: 왼쪽 칸(연두색)은 안 들어감' (-not ($c.G -gt 250 -and $c.R -lt 250)) "왼쪽 위 색 $c"
+    }
+} else { Check 'twopane 창 찾기' $false }
+Stop-Process -Id $ep.Id -Force -ErrorAction SilentlyContinue
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
 # ── 7-4. 카톡 친구목록 재현: 600명(약 4만 px) + 프로필 사진이 늦게 뜸 ──
 $lazy = Join-Path $out 'lazytest.html'
 $lrows = (1..600 | ForEach-Object { "<div class=r><i></i>친구 $_ 번 &nbsp; 상태메시지 $($_ * 7)</div>" }) -join "`n"
@@ -482,6 +516,21 @@ if ($zr) {
         $bmp.Dispose()
         Write-Host "친구목록 결과: $s, 사진 안 뜬 칸 $gray"
     }
+    # 찍는 도중 Esc를 짧게 한 번 → 바로 멈추고 저장
+    [W]::Click($zx, $zy); [W]::Keys($VK_CTRL, 0x24); Start-Sleep -Seconds 2   # 맨 위로
+    $before = (Files).Count
+    [W]::Move($zx, $zy); Start-Sleep -Milliseconds 300
+    Hotkey 0x53
+    WaitVisible '윈캡쳐 스크롤 영역' | Out-Null
+    Start-Sleep -Milliseconds 400
+    [W]::Keys($VK_ENTER)
+    Start-Sleep -Seconds 6
+    $escAt = Get-Date
+    [W]::Keys($VK_ESC)
+    $ok = WaitFiles ($before + 1) 8
+    $secs = [math]::Round(((Get-Date) - $escAt).TotalSeconds, 1)
+    Check 'Esc 한 번 → 찍는 중 바로 멈추고 저장' $ok "$secs 초"
+    if ($ok) { $s = LastSize; Check 'Esc로 멈춘 결과는 중간까지' ([int]$s.Split('x')[1] -lt 30000) $s }
 } else { Check 'lazytest 창 찾기' $false }
 Stop-Process -Id $ep.Id -Force -ErrorAction SilentlyContinue
 Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
