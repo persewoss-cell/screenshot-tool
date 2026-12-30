@@ -24,7 +24,7 @@ internal sealed class ScrollPicker : IDisposable
     private Task<Rectangle> _uiaTask;
     private Point _uiaQueryPt = new(int.MinValue, int.MinValue), _lastPos;
     private Rectangle _uiaRect;
-    private long _lastMove;
+    private long _lastMove, _uiaTime;
     private bool _enterHotkey, _escHotkey, _enterWasDown = true, _escWasDown = true, _done;
 
     public Rectangle Current => _rect;
@@ -106,9 +106,13 @@ internal sealed class ScrollPicker : IDisposable
             _uiaRect = res.Contains(p) ? res : Rectangle.Empty;
         }
         // 마우스가 잠깐 멈추면 백그라운드에서 찾아봄
-        if (_uiaTask == null && now - _lastMove >= 120 && _uiaQueryPt != p)
+        // 브라우저는 처음 물어볼 때 내용 정보를 준비하느라 웹페이지 전체만 알려 줄 수 있어서,
+        // 못 찾았으면 1초마다 다시 물어봄
+        if (_uiaTask == null && now - _lastMove >= 120 &&
+            (_uiaQueryPt != p || (_uiaRect.IsEmpty && now - _uiaTime > 1000)))
         {
             _uiaQueryPt = p;
+            _uiaTime = now;
             var q = p;
             _uiaTask = Task.Run(() => UiaScroll.Find(q));
         }
