@@ -16,6 +16,16 @@ internal static class UiaScroll
         {
             var el = AutomationElement.FromPoint(new System.Windows.Point(p.X, p.Y));
             var walker = TreeWalker.ControlViewWalker;
+            // 크롬·엣지는 좌표로 찾으면 웹페이지(Document)까지만 나올 때가 있어서, 그 안의 스크롤 칸을 직접 찾아봄
+            if (el != null && el.Current.ControlType == ControlType.Document)
+            {
+                var inner = FindInside(el, p);
+                if (!inner.IsEmpty)
+                {
+                    if (chain != null) Log.Info($"스크롤 영역 찾음(웹페이지 안) {inner}");
+                    return inner;
+                }
+            }
             for (int depth = 0; el != null && depth < 40; depth++)
             {
                 if (chain != null)
@@ -49,5 +59,24 @@ internal static class UiaScroll
         }
         if (chain != null) Log.Info($"스크롤 영역 못 찾음 {p}:{chain}");
         return Rectangle.Empty;
+    }
+
+    private static Rectangle FindInside(AutomationElement doc, Point p)
+    {
+        var best = Rectangle.Empty;
+        var all = doc.FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.IsScrollPatternAvailableProperty, true));
+        foreach (AutomationElement e in all)
+        {
+            if (!e.TryGetCurrentPattern(ScrollPattern.Pattern, out object pat) ||
+                pat is not ScrollPattern sp || !sp.Current.VerticallyScrollable) continue;
+            var b = e.Current.BoundingRectangle;
+            if (b.IsEmpty || b.Width < 40 || b.Height < 40) continue;
+            var r = Rectangle.FromLTRB((int)Math.Round(b.Left), (int)Math.Round(b.Top),
+                                       (int)Math.Round(b.Right), (int)Math.Round(b.Bottom));
+            if (!r.Contains(p)) continue;
+            if (best.IsEmpty || (long)r.Width * r.Height < (long)best.Width * best.Height) best = r;
+        }
+        return best;
     }
 }
