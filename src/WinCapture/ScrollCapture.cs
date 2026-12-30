@@ -138,7 +138,7 @@ internal static class ScrollCapture
                 if (pxPerNotch > 0)
                 {
                     int middle = last.H - Math.Max(0, header) - footer;
-                    notches = Math.Clamp((int)(middle * 0.6 / pxPerNotch), 1, 10);
+                    notches = Math.Clamp((int)(middle * 0.5 / pxPerNotch), 1, 10);
                     // 한꺼번에 많이 굴리면 더 빨리 움직이는(가속) 프로그램이 있어서 한 칸씩 늘려 감
                     notches = Math.Min(notches, lastNotches + 1);
                 }
@@ -190,7 +190,7 @@ internal static class ScrollCapture
                     // 한 칸씩 되돌아가며 앞 화면과 이어지는 곳을 찾음. 앞 화면 위치에 오면 (사진이 다 뜬) 그 화면으로
                     // 다시 찍어 마지막 조각을 바꾸고 계속. 이후로는 스크롤마다 사진이 뜰 때까지 조금 더 기다림.
                     Log.Info($"스크롤 캡처: step {step} 이어지는 위치를 못 찾아 한 칸씩 되돌아가며 찾음");
-                    settleMs = 900;
+                    settleMs = 700;
                     int dir = 120; // 위로
                     bool refreshed = false;
                     for (int k = 0; k < notches + 6 && !Stop(); k++)
@@ -229,7 +229,8 @@ internal static class ScrollCapture
                 }
                 // 프로그램에 따라 휠이 가속되거나 앞의 스크롤이 겹쳐 더 많이 움직일 때가 있어서, 가장 많이 움직인 값 기준으로
                 // 다음 휠 칸 수를 정함 (화면보다 많이 넘어가 이어 붙일 곳을 잃지 않게)
-                pxPerNotch = Math.Max(pxPerNotch, Math.Max(1, dy / notches));
+                // 크게 움직였던 값은 천천히 잊음 (한 번 튄 값 때문에 계속 느려지지 않게)
+                pxPerNotch = Math.Max(pxPerNotch * 85 / 100, Math.Max(1, dy / notches));
                 Log.Info($"스크롤 캡처: step {step} 휠 {notches}칸 → {dy}px 이동");
 
                 int take = Math.Min(dy, maxHeight - total);

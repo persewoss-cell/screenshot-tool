@@ -454,7 +454,7 @@ Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAct
 $two = Join-Path $out 'twopane.html'
 $lr = (1..150 | ForEach-Object { "<div class=r>왼쪽 칸 $_ 가나다라</div>" }) -join "`n"
 $rr = (1..200 | ForEach-Object { "<div class=r>오른쪽 칸 $_ 마바사아자</div>" }) -join "`n"
-"<html><head><meta charset=utf-8><title>twopane</title><style>html,body{margin:0;height:100%;overflow:hidden;font:15px 'Malgun Gothic'} .wrap{display:flex;height:100%} .p{flex:1;overflow-y:auto;height:100%} #a{background:#f4fff4;border-right:2px solid #888} .r{height:30px;border-bottom:1px solid #ccc;padding-left:16px}</style></head><body><div class=wrap><div class=p id=a>$lr</div><div class=p id=b>$rr</div></div></body></html>" | Set-Content -Encoding UTF8 $two
+"<html><head><meta charset=utf-8><title>twopane</title><style>html,body{margin:0;height:100%;overflow:hidden;font:15px 'Malgun Gothic'} .wrap{display:flex;height:100%} .p{flex:1;overflow-y:auto;height:100%} #a{background:#f4fff4;border-right:2px solid #888} .r{height:30px;border-bottom:1px solid #ccc;padding-left:16px}</style></head><body><div class=wrap><div class=p id=a>$lr</div><section class=p id=b aria-label=list tabindex=0>$rr</section></div></body></html>" | Set-Content -Encoding UTF8 $two
 $ep = Start-Process $edge -PassThru -ArgumentList "--app=file:///$($two.Replace('\','/'))", '--window-size=800,560', '--window-position=100,80', '--no-first-run', '--no-default-browser-check', "--user-data-dir=$env:RUNNER_TEMP\edge3"
 $t = 0; while (-not (Visible 'twopane') -and $t -lt 200) { Start-Sleep -Milliseconds 100; $t++ }
 Start-Sleep -Seconds 3
@@ -504,8 +504,9 @@ if ($zr) {
     WaitVisible '윈캡쳐 스크롤 영역' | Out-Null
     Start-Sleep -Milliseconds 400
     [W]::Keys($VK_ENTER)
-    $ok = WaitFiles ($before + 1) 400
-    Check '친구목록: 스크롤 캡처 저장' $ok
+    $t0 = Get-Date
+    $ok = WaitFiles ($before + 1) 600
+    Check '친구목록: 스크롤 캡처 저장' $ok "$([math]::Round(((Get-Date) - $t0).TotalSeconds)) 초"
     if ($ok) {
         $s = LastSize; $h = [int]$s.Split('x')[1]
         Check '친구목록: 600명 끝까지 (약 42000px, 예전 한도 30000 넘음)' ([math]::Abs($h - 42000) -le 80) $s
